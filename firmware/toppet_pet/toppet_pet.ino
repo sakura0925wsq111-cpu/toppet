@@ -1130,6 +1130,11 @@ bool initializeNetwork() {
   }
 
   WiFi.mode(WIFI_STA);
+  // Keep the receiver awake while the host is generating a reply. Otherwise
+  // the first downlink burst can wait for multiple hotspot beacon intervals.
+  if (!WiFi.setSleep(false)) {
+    debugPrintln("[NET] unable to disable modem sleep");
+  }
   WiFi.setAutoReconnect(true);
   WiFi.begin(network_ssid.c_str(), network_password.c_str());
   debugPrintf("[NET] connecting to %s", network_ssid.c_str());
@@ -2061,6 +2066,8 @@ void printInputDiagnostics() {
               (unsigned long)presses, (unsigned long)releases,
               (unsigned long)rendered_p, (unsigned long)rendered_r,
               (unsigned long)max_p, (unsigned long)max_r);
+  debugPrintf("[DIAG] wifi_sleep=%u rssi=%ld\n",
+              static_cast<unsigned>(WiFi.getSleep()), static_cast<long>(WiFi.RSSI()));
   debugPrintf("[DIAG] host=%u uplink_queue=%u offline_frames=%lu uplink_aborts=%lu log_drops=%lu\n",
               !!(xEventGroupGetBits(voice_events) & EVENT_HOST_CONNECTED),
               (unsigned)uxQueueMessagesWaiting(network_outbound_queue),
