@@ -44,7 +44,8 @@ def create_app(pipeline: BridgePipeline | None = None) -> FastAPI:
             if voice_service is not None:
                 await asyncio.to_thread(voice_service.start_and_wait)
             await asyncio.to_thread(service.preload)
-            yield
+            async with service.gateway_connection():
+                yield
         finally:
             await hardware.close()
             service.close()

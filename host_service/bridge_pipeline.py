@@ -6,9 +6,10 @@ import json
 import os
 import logging
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlparse
+from contextlib import asynccontextmanager
 
 import httpx
 import numpy as np
@@ -53,6 +54,7 @@ class BridgePipeline:
         self.channel_config = channel_config
         self._ready_inputs = set()
         self.client_factory = client_factory
+        self._gateway = None
 
     @classmethod
     def from_bridge_config(cls, config_path=None, *, character_id="personal", asr_model="small",
@@ -127,10 +129,31 @@ class BridgePipeline:
         port = int(self.channel_config["port"])
         if not 1 <= port <= 65535:
             raise ValueError("invalid local qq-bridge port")
+        factory = self.client_factory or httpx.AsyncClient
+        return factory(base_url=f"http://127.0.0.1:{port}", timeout=6.0, trust_env=False)
+
+    @asynccontextmanager
+    async def gateway_connection(self):
+        """Keep one HTTP pool per host lifespan, including across button presses."""
+        async with self._client() as client:
+            self._gateway = client
+            try:
+                yield
+            finally:
+                self._gateway = None
+
+    @asynccontextmanager
+    async def _turn_client(self):
+        if self._gateway is not None:
+            yield self._gateway
+        else:
+            # Standalone callers have no server lifespan to close their client.
+            async with self._client() as client:
+                yield client
+
+    def _gateway_headers(self):
         token = Path(self.channel_config["gatewayTokenFile"]).read_text(encoding="utf-8").strip()
-        options = {"base_url": f"http://127.0.0.1:{port}",
-                   "headers": {"authorization": "Bearer " + token}, "timeout": 6.0, "trust_env": False}
-        return self.client_factory(**options) if self.client_factory else httpx.AsyncClient(**options)
+        return {"authorization": "Bearer " + token}
 
     async def process_streamed_audio(self, pcm, *, session_id, device_id, sample_rate=16000,
                                      channels=1, bits_per_sample=16, emit=None):
@@ -162,20 +185,26 @@ class BridgePipeline:
                 if not transcript:
                     raise ValueError("没有听清语音")
                 self.latency.record("asr_final", session_id=session_id, device_id=device_id)
+                dispatch_started = time.perf_counter()
                 if emit:
                     await emit({"type": "stt_final", "session_id": session_id, "text": transcript})
                 self._ready_inputs.add(session_id)
-                async with self._client() as client:
+                async with self._turn_client() as client:
+                    headers = self._gateway_headers()
                     submitted = True  # A timed-out POST may already have been accepted.
-                    response = await client.post("/v1/hardware/turn", json={**request, "transcript": transcript})
+                    response = await client.post("/v1/hardware/turn", headers=headers, json={**request, "transcript": transcript})
                     response.raise_for_status()
                     turn = response.json()
+                    self.latency.record(
+                        "bridge_accepted", session_id=session_id, device_id=device_id,
+                        duration_ms=(time.perf_counter() - dispatch_started) * 1000,
+                    )
                     deadline = asyncio.get_running_loop().time() + 115
                     while True:
                         self._check_cancel(cancelled)
                         if asyncio.get_running_loop().time() > deadline:
                             raise TimeoutError("qq-bridge hardware turn timed out")
-                        response = await client.get("/v1/hardware/turn/" + turn["turn_id"])
+                        response = await client.get("/v1/hardware/turn/" + turn["turn_id"], headers=headers)
                         response.raise_for_status()
                         result = response.json()
                         if result["state"] == "completed" and result.get("playback_confirmed") is True:
@@ -191,8 +220,8 @@ class BridgePipeline:
             self._ready_inputs.discard(session_id)
             if submitted and not complete:
                 try:
-                    async with self._client() as client:
-                        await client.post("/v1/hardware/cancel", json=request)
+                    async with self._turn_client() as client:
+                        await client.post("/v1/hardware/cancel", headers=self._gateway_headers(), json=request)
                 except (httpx.HTTPError, OSError):
                     pass
             self._unregister_session(session_id, cancelled)

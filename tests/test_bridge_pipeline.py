@@ -112,3 +112,27 @@ def test_reply_resumes_physical_wire_session_without_new_control_start():
         assert control.get(response['action_id'])['playback_confirmed']
         assert not link.legacy_busy
     asyncio.run(run())
+
+def test_gateway_reuses_pool_and_refreshes_credentials_between_turns(tmp_path):
+    headers = []
+    def handle(request):
+        headers.append(request.headers["authorization"])
+        if request.method == "POST":
+            return httpx.Response(202, json={"turn_id": "test-turn"})
+        return httpx.Response(200, json={"state": "completed", "playback_confirmed": True})
+
+    async def run():
+        pipeline = pipeline_fixture(tmp_path, handle)
+        with patch.object(pipeline, "_client", wraps=pipeline._client) as factory:
+            async with pipeline.gateway_connection():
+                for index in (1, 2):
+                    (tmp_path / "gateway-token").write_text(f"fixture-{index}", encoding="utf-8")
+                    await pipeline.process_streamed_audio(bytes(640), session_id=str(index), device_id="pet-1")
+                assert factory.call_count == 1
+                client = pipeline._gateway
+            assert client.is_closed
+            marks = [r for r in pipeline.latency.records() if r["node"] == "bridge_accepted"]
+            assert len(marks) == 2 and all(r["duration_ms"] >= 0 for r in marks)
+
+    asyncio.run(run())
+    assert headers == ["Bearer fixture-1"] * 2 + ["Bearer fixture-2"] * 2

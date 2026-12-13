@@ -30,7 +30,7 @@ def test_full_websocket_speech_requires_device_confirmation(monkeypatch, tmp_pat
     token_file.write_text('test-token', encoding='utf-8')
     tts = FakeTTS()
     pipeline = BridgePipeline(type('ASR', (), {'engine_name': 'fake'})(), tts,
-                              {'hostTokenFile': str(token_file)})
+                              {'hostTokenFile': str(token_file), 'port': 8781})
     app = create_app(pipeline)
     headers = {'Authorization': 'Bearer test-token'}
     with TestClient(app, client=('127.0.0.1', 12345)) as client:
