@@ -8,6 +8,8 @@
 
 ## 启动与职责
 
+启动前准备已绑定设备的 QQ Bridge、DSH 和 Qwen fast 运行环境。默认部署下，Qwen 启动器会检查 `D:/Qwen3TTS/.venv-fast/Scripts/python.exe`、模型权重和本地音色文件，或复用已就绪且运行模式与音色匹配的 Qwen 服务。
+
 从当前 TopPet 检出目录运行 `start-companion.ps1`。脚本管理本机已安装的 DSH 后台、QQ Bridge 和当前检出的 TopPet 主机。默认路径沿用 D 盘部署。若此前启动了 PetBrain 主机，`-ReplaceLegacyHost` 会在核对端口和进程身份后替换它。
 
 ```powershell
