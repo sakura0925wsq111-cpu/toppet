@@ -72,61 +72,6 @@ def stream_full_prefix(codec_source, decode_prefix, sample_rate, cancel_event=No
             close()
 
 
-def stream_stable_prefixes(codec_source, decode_prefix, sample_rate, *,
-                           samples_per_frame, chunk_frames, cancel_event=None):
-    """Emit full-context prefixes while retaining four frames at each boundary."""
-    pieces = []
-    source = iter(codec_source)
-    frames = committed = 0
-    codec_seconds = acoustic_seconds = 0.0
-
-    def cancelled():
-        return cancel_event is not None and cancel_event.is_set()
-
-    def decode():
-        nonlocal acoustic_seconds
-        started = time.perf_counter()
-        audio = np.asarray(decode_prefix(pieces), dtype=np.float32)
-        if audio.shape != (frames * samples_per_frame,) or not np.isfinite(audio).all():
-            raise RuntimeError('Invalid progressive full-prefix audio')
-        acoustic_seconds += time.perf_counter() - started
-        return audio
-
-    try:
-        while not cancelled():
-            started = time.perf_counter()
-            try:
-                codes, _timing = next(source)
-            except StopIteration:
-                codec_seconds += time.perf_counter() - started
-                break
-            codec_seconds += time.perf_counter() - started
-            pieces.append(codes)
-            frames += len(codes)
-            # A short last block can be decoded together with the retained tail.
-            if len(codes) < chunk_frames or cancelled():
-                continue
-            stable_end = (frames - 4) * samples_per_frame
-            if stable_end <= committed:
-                continue
-            audio = decode()
-            if not cancelled():
-                yield audio[committed:stable_end], sample_rate, {
-                    'codec_seconds': codec_seconds, 'acoustic_seconds': acoustic_seconds,
-                }
-                committed = stable_end
-        if frames and not cancelled():
-            audio = decode()
-            if not cancelled() and committed < len(audio):
-                yield audio[committed:], sample_rate, {
-                    'codec_seconds': codec_seconds, 'acoustic_seconds': acoustic_seconds,
-                }
-    finally:
-        close = getattr(source, 'close', None)
-        if close:
-            close()
-
-
 def stable_voice_clone_stream(model, *, text, voice_clone_prompt, max_new_tokens=512,
                               chunk_size=8, cancel_event=None, delivery_mode='streaming', trace_codes=False):
     # Import GPU dependencies only inside the companion process.
@@ -142,8 +87,6 @@ def stable_voice_clone_stream(model, *, text, voice_clone_prompt, max_new_tokens
         sr = int(tokenizer.get_output_sample_rate())
         upsample = int(tokenizer.get_decode_upsample_rate())
         reference_samples = len(ref_codes)*upsample if ref_codes is not None else 0
-        if delivery_mode == 'progressive':
-            chunk_size = 20
         source = fast_generate_streaming(talker=talker, talker_input_embeds=embeds,
             attention_mask=mask, trailing_text_hiddens=trailing, tts_pad_embed=pad,
             config=config, predictor_graph=model.predictor_graph, talker_graph=model.talker_graph,
@@ -164,12 +107,8 @@ def stable_voice_clone_stream(model, *, text, voice_clone_prompt, max_new_tokens
                 raise RuntimeError(f'Unexpected codec sample count: {len(full)} != {expected}')
             return full[reference_samples:].float().cpu().numpy()
 
-        if delivery_mode == 'progressive':
-            stream = stream_stable_prefixes(source, decode_prefix, sr, samples_per_frame=upsample,
-                                            chunk_frames=chunk_size, cancel_event=cancel_event)
-        else:
-            factory = decode_complete_utterance if delivery_mode == 'buffered' else stream_full_prefix
-            stream = factory(source, decode_prefix, sr, cancel_event)
+        factory = decode_complete_utterance if delivery_mode == 'buffered' else stream_full_prefix
+        stream = factory(source, decode_prefix, sr, cancel_event)
         try:
             for audio, rate, timing in stream:
                 if trace_codes:

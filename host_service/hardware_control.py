@@ -18,10 +18,9 @@ import numpy as np
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, Field
 
-from audio.tts.qwen_engine import QwenTTSEngine
 from common.paths import LOGS_DIR
 from common.audio_capture import save_pcm
-from .playback_windows import DEFAULT_INITIAL_WINDOW_BYTES, MIN_WINDOW_BYTES, PlaybackWindowWriter
+from .playback_windows import PlaybackWindowWriter, MIN_WINDOW_BYTES
 from .subtitle import paginate_subtitle_text
 
 
@@ -67,7 +66,6 @@ class Action:
     link: DeviceLink
     input_session_id: str | None = None
     state: str = "accepted"
-    speech_mode: str | None = None
     error: str | None = None
     bytes_sent: int = 0
     output_complete: bool = False
@@ -90,7 +88,7 @@ class Action:
                 "device_id": self.device_id, "state": self.state,
                 "bytes_sent": self.bytes_sent, "error": self.error,
                 "input_session_id": self.input_session_id,
-                "speech_mode": self.speech_mode or ("buffered-full-context" if self.input_session_id else "streaming"),
+                "speech_mode": "buffered-full-context" if self.input_session_id else "streaming",
                 "timings_ms": dict(self.timings_ms),
                 "playback_confirmed": self.state == "completed"}
 
@@ -98,11 +96,6 @@ class Action:
 class HardwareControl:
     def __init__(self, tts_engine, *, token=None, token_file=None, handshake_timeout=3.0, playback_timeout=90.0):
         self.tts = tts_engine
-        self.progressive_reply = (
-            os.getenv("TOPPET_PROGRESSIVE_REPLY") == "1"
-            and isinstance(tts_engine, QwenTTSEngine)
-            and tts_engine.runtime == "fast"
-        )
         self._token = token
         self._token_file = token_file
         self.handshake_timeout = handshake_timeout
@@ -264,7 +257,6 @@ class HardwareControl:
         link = action.link
         loop = asyncio.get_running_loop()
         first_send_at = None
-        is_physical_reply = bool(action.input_session_id)
 
         def check():
             if action.cancel.is_set():
@@ -292,9 +284,11 @@ class HardwareControl:
                     await asyncio.sleep(0)
                 check()
 
-        def synthesize():
-            options = {"delivery_mode": "progressive"} if progressive else {}
-            source = iter(self.tts.synthesize_stream(action.text, cancel_event=action.cancel, **options))
+        writer = PlaybackWindowWriter(window_bytes=MIN_WINDOW_BYTES, emit=emit,
+                                      send_audio=audio, check_cancel=check, on_first_audio=lambda _: None)
+
+        def synthesize(*, buffered=False):
+            source = iter(self.tts.synthesize_stream(action.text, cancel_event=action.cancel))
             seen = False
             expected_sequence = 0
             pcm = bytearray()
@@ -313,9 +307,9 @@ class HardwareControl:
                     if action.input_session_id and self.speaker_gain_db:
                         samples = np.frombuffer(output_pcm, dtype='<i2').astype(np.float64)
                         output_pcm = np.rint(samples * 10 ** (self.speaker_gain_db / 20)).astype('<i2').tobytes()
-                    if is_physical_reply:
+                    if buffered:
                         pcm.extend(output_pcm)
-                    if not buffered:
+                    else:
                         asyncio.run_coroutine_threadsafe(writer.write(output_pcm), loop).result(timeout=10)
                 if not seen:
                     raise ValueError("TTS stream returned no PCM")
@@ -326,17 +320,6 @@ class HardwareControl:
                     close()
 
         try:
-            pages = paginate_subtitle_text(action.text) if is_physical_reply else []
-            progressive = self.progressive_reply and len(pages) == 1 and len(action.text) >= 16
-            buffered = is_physical_reply and not progressive
-            if is_physical_reply:
-                action.speech_mode = "progressive-full-context" if progressive else "buffered-full-context"
-
-            writer = PlaybackWindowWriter(
-                window_bytes=MIN_WINDOW_BYTES,
-                initial_window_bytes=DEFAULT_INITIAL_WINDOW_BYTES if progressive else None,
-                emit=emit, send_audio=audio, check_cancel=check, on_first_audio=lambda _: None,
-            )
             action.state = "starting"
             if action.input_session_id:
                 action.ready.set()  # The physical listen session already owns the device.
@@ -348,14 +331,18 @@ class HardwareControl:
             action.mark('synthesis_started')
             await emit("emotion", emotion=action.emotion)
             await emit("tts_start", format="pcm_s16le", sample_rate=16000, channels=1, bits_per_sample=16)
-            if not buffered:
-                writer.begin_sentence(action.text, action.emotion)
-            pcm = await asyncio.wait_for(asyncio.to_thread(synthesize), timeout=90)
-            check()
-            if is_physical_reply:
-                action.mark('speech_stream_drained' if progressive else 'synthesis_complete')
-            if buffered:
-                # Multi-page captions use the actual completed PCM length.
+            if action.input_session_id:
+                # One full-context synthesis preserves prosody. Buffer it once
+                # before transport so GPU chunk jitter cannot starve the device.
+                # Caption pages use real PCM length, without extra TTS requests.
+                pcm = await asyncio.wait_for(asyncio.to_thread(synthesize, buffered=True), timeout=90)
+                action.mark('synthesis_complete')
+                check()
+                await asyncio.to_thread(save_pcm, "tts-device", action.action_id, pcm,
+                                        input_session_id=action.input_session_id, text=action.text,
+                                        speaker_gain_db=self.speaker_gain_db,
+                                        note="Samples prepared for device; not proof of speaker playback")
+                pages = paginate_subtitle_text(action.text)
                 weights = [max(1, len(page.strip())) for page in pages]
                 total_weight = sum(weights)
                 start, cumulative = 0, 0
@@ -368,13 +355,11 @@ class HardwareControl:
                     writer.end_sentence(page)
                     start = end
             else:
+                writer.begin_sentence(action.text, action.emotion)
+                await asyncio.wait_for(asyncio.to_thread(synthesize), timeout=90)
+                check()
                 writer.end_sentence(action.text)
             await writer.finish()
-            if is_physical_reply:
-                await asyncio.to_thread(save_pcm, "tts-device", action.action_id, pcm,
-                                        input_session_id=action.input_session_id, text=action.text,
-                                        speaker_gain_db=self.speaker_gain_db,
-                                        note="Samples prepared for device; not proof of speaker playback")
             action.output_complete = True
             await emit("tts_stop", state="IDLE")
             if action.state not in TERMINAL:

@@ -97,10 +97,6 @@ def test_ready_service_must_match_selected_runtime():
         assert not controller.is_ready()
         payload['decoder_mode']='full-context-prefix'
         assert controller.is_ready()
-        progressive = QwenServiceController({'qwen_runtime': 'fast'}, require_progressive=True)
-        assert not progressive.is_ready()
-        payload['progressive_reply'] = True
-        assert progressive.is_ready()
 
 
 def test_runtime_switch_does_not_change_voice_identity(monkeypatch):

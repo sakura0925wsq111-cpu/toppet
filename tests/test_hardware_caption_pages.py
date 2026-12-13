@@ -1,5 +1,4 @@
 import asyncio
-import threading
 from types import SimpleNamespace
 
 import numpy as np
@@ -7,7 +6,6 @@ from PIL import Image, ImageDraw
 
 from audio.asr.whisper_asr import FasterWhisperEngine
 from audio.pcm import AudioChunk
-from audio.tts.qwen_engine import QwenTTSEngine
 from host_service.subtitle import paginate_subtitle_text, _wrap_all_lines, MAX_LINES, build_response_ui_event
 from host_service.hardware_control import HardwareControl, DeviceLink, SpeakRequest
 
@@ -89,51 +87,3 @@ def test_long_voice_keeps_all_samples():
     original = (1000 * np.sin(2 * np.pi * 400 * np.arange(64000) / 16000)).astype('<i2').tobytes()
     assert engine.transcribe_pcm(original) == '完整长句'
     assert seen['samples'] == 64000
-
-
-def test_progressive_single_page_can_start_before_qwen_finishes(monkeypatch):
-    monkeypatch.setenv("TOPPET_PROGRESSIVE_REPLY", "1")
-    monkeypatch.setenv("TOPPET_SPEAKER_GAIN_DB", "0")
-    first_pcm = bytes(40960)
-    tail = b"\x01\x00" * 320
-    started_playback = threading.Event()
-
-    class TTS(QwenTTSEngine):
-        def synthesize_stream(self, text, cancel_event=None, *, delivery_mode=None):
-            assert delivery_mode == "progressive"
-            yield AudioChunk(first_pcm, 16000, 1, 16, 0)
-            if not started_playback.wait(timeout=2):
-                raise AssertionError("first playable window was not sent during synthesis")
-            yield AudioChunk(tail, 16000, 1, 16, 1, True)
-
-    async def run():
-        text = "好啊，那就这么定了。有时间我们再慢慢把这件事聊完。"
-        assert len(paginate_subtitle_text(text)) == 1
-        control = HardwareControl(TTS(runtime="fast", delivery_mode="buffered"), token="test")
-        delivered = []
-        ready = []
-
-        async def send_json(message):
-            if message["type"] == "tts_sentence_ready":
-                ready.append(message["bytes"])
-            if message["type"] == "tts_stop":
-                control.event(link, {"type": "latency", "session_id": "input", "node": "playback_finished"})
-
-        async def send_audio(_session, chunk):
-            delivered.append(chunk.pcm)
-            if sum(map(len, delivered)) >= len(first_pcm):
-                started_playback.set()
-
-        link = DeviceLink("pet", True, send_json, send_audio, lambda _: False, lambda _: None,
-                          legacy_busy=True, legacy_session="input", resume_input=lambda _: True)
-        control.attach(link)
-        result = control.speak(SpeakRequest(device_id="pet", input_session_id="input", text=text,
-                                            request_id="progressive-test"))
-        await control.actions[result["action_id"]].task
-        action = control.get(result["action_id"])
-        assert action["playback_confirmed"]
-        assert action["speech_mode"] == "progressive-full-context"
-        assert ready == [len(first_pcm), len(tail)]
-        assert b"".join(delivered) == first_pcm + tail
-
-    asyncio.run(run())

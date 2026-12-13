@@ -42,12 +42,12 @@ class QwenTTSEngine(TTSEngine):
     def should_buffer_sentence(self):
         return self.runtime != 'fast'
 
-    def _post(self, path, text, *, stream=False, delivery_mode=None):
+    def _post(self, path, text, *, stream=False):
         if not text.strip():
             raise ValueError('TTS text must not be blank')
         try:
             response = self._session.post(self.api_url + path,
-                json={'text': text.strip(), 'voice_id': self.voice_id, 'delivery_mode': delivery_mode or self.delivery_mode},
+                json={'text': text.strip(), 'voice_id': self.voice_id, 'delivery_mode': self.delivery_mode},
                 timeout=(3.0, self.timeout), stream=stream)
         except requests.RequestException as exc:
             raise RuntimeError(f'Qwen TTS unavailable: {exc}') from exc
@@ -68,13 +68,12 @@ class QwenTTSEngine(TTSEngine):
         finally:
             response.close()
 
-    def synthesize_stream(self, text: str, cancel_event: threading.Event | None = None,
-                          *, delivery_mode: str | None = None) -> Iterator[AudioChunk]:
-        # A receiver thread lets cancellation
+    def synthesize_stream(self, text: str, cancel_event: threading.Event | None = None) -> Iterator[AudioChunk]:
+        # The server returns a whole sentence. A receiver thread lets cancellation
         # discard pending audio immediately even while HTTP is waiting for synthesis.
         if cancel_event is not None and cancel_event.is_set():
             return
-        response = self._post('/tts/stream', text, stream=True, delivery_mode=delivery_mode)
+        response = self._post('/tts/stream', text, stream=True)
         try:
             headers = response.headers
             if headers.get('X-Voice-Id') != self.voice_id:

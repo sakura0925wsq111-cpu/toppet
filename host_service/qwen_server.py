@@ -28,7 +28,7 @@ class SpeechRequest(BaseModel):
     text: str = Field(min_length=1, max_length=500)
     voice_id: str = 'qwen-user-20261028'
     seed: int = 42
-    delivery_mode: Literal['streaming', 'buffered', 'progressive'] = 'streaming'
+    delivery_mode: Literal['streaming', 'buffered'] = 'streaming'
     trace_codes: bool = False
     request_id: str = Field(default_factory=lambda: uuid.uuid4().hex, min_length=1, max_length=100)
 
@@ -46,8 +46,6 @@ def build_app(args):
              'sample_rate': 24000, 'inference_backend': backend,
              'decoder_mode': 'full-context-prefix' if backend == 'fast' else 'upstream',
              'streaming_mode': 'codec-chunks' if backend == 'fast' else 'sentence-buffered', 'request_count': 0}
-    if backend == 'fast':
-        state['progressive_reply'] = True
     runtime = {}
 
     @asynccontextmanager
@@ -141,8 +139,6 @@ def build_app(args):
             lock.release()
 
     def validate(req):
-        if req.delivery_mode == 'progressive' and backend != 'fast':
-            raise HTTPException(422, 'Progressive delivery requires the fast runtime')
         if req.voice_id != args.voice_id:
             raise HTTPException(409, 'Requested voice is not loaded')
         if not req.text.strip():

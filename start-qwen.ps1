@@ -1,19 +1,16 @@
 param(
-    [switch]$ProgressiveReply,
     [ValidateSet('fast', 'baseline')][string]$QwenRuntime = 'fast',
     [int]$Port = 8765,
     [string]$HostAddress = '0.0.0.0',
     [string]$BridgeConfig = 'D:\dafeiyu\qq-bridge\hardware.channel.local.json'
 )
 $ErrorActionPreference = 'Stop'
-if ($ProgressiveReply -and $QwenRuntime -ne 'fast') { throw 'Progressive replies require Qwen fast.' }
 $taskPython = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
 if (-not (Test-Path -LiteralPath $taskPython)) {
     $taskPython = 'D:\toppet\.venv\Scripts\python.exe'
 }
 if (-not (Test-Path -LiteralPath $taskPython)) { throw 'TopPet Python environment is missing.' }
 $taskOldRuntime = $env:TOPPET_QWEN_RUNTIME
-$taskOldProgressive = $env:TOPPET_PROGRESSIVE_REPLY
 $env:PYTHONIOENCODING = 'utf-8'
 $env:PYTHONDONTWRITEBYTECODE = '1'
 $env:TEMP = 'D:\dafeiyu\runtime-data\temp'
@@ -25,7 +22,6 @@ $env:LOCALAPPDATA = 'D:\dafeiyu\runtime-data\localappdata'
 $env:CUDA_CACHE_PATH = 'D:\dafeiyu\runtime-data\cache\cuda'
 $env:TRITON_CACHE_DIR = 'D:\dafeiyu\runtime-data\cache\triton'
 $env:TOPPET_QWEN_RUNTIME = $QwenRuntime
-if ($ProgressiveReply) { $env:TOPPET_PROGRESSIVE_REPLY = '1' }
 # The deployed board uses ES8311 volume=85: reg32=0xD8, or +12.5 dB.
 # Cancel that boost before its DAC instead of clipping clean Qwen PCM there.
 # Set this explicitly to 0 when firmware uses a calibrated 0 dB DAC volume.
@@ -47,5 +43,4 @@ try {
 } finally {
     Pop-Location
     $env:TOPPET_QWEN_RUNTIME = $taskOldRuntime
-    $env:TOPPET_PROGRESSIVE_REPLY = $taskOldProgressive
 }
