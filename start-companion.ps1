@@ -1,4 +1,3 @@
-param([switch]$ReplaceLegacyHost)
 $ErrorActionPreference = 'Stop'
 $taskBridgeRoot = 'D:\dafeiyu\qq-bridge'
 $taskNode = 'D:\node js\node.exe'
@@ -54,17 +53,13 @@ if ($taskHostListener) {
     $taskHostHealth = Invoke-RestMethod 'http://127.0.0.1:8765/health' -TimeoutSec 3
     if ($taskHostHealth.service -ne 'toppet-host') { throw 'Port 8765 belongs to another service.' }
     if ($taskHostHealth.chat_backend -ne 'qq-bridge') {
-        if (-not $ReplaceLegacyHost) { throw 'Legacy PetBrain host is active. Use -ReplaceLegacyHost to replace only that verified host.' }
-        $taskHostProcess = Get-CimInstance Win32_Process -Filter "ProcessId=$($taskHostListener.OwningProcess)"
-        if ($taskHostProcess.CommandLine -notmatch '-m host_service.server') { throw 'Host process identity changed.' }
-        Stop-Process -Id $taskHostListener.OwningProcess
-        $taskHostListener = $null
+        throw 'Port 8765 belongs to a TopPet host outside the QQ Bridge workflow.'
     }
 }
 if (-not $taskHostListener) {
     $taskShell = (Get-Process -Id $PID).Path
     $taskHostProcess = Start-Process -FilePath $taskShell -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-        (Join-Path $PSScriptRoot 'start-qwen.ps1'), '-ChatBackend', 'qq-bridge', '-BridgeConfig', $taskConfigFile) `
+        (Join-Path $PSScriptRoot 'start-qwen.ps1'), '-BridgeConfig', $taskConfigFile) `
         -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -RedirectStandardOutput (Join-Path $taskLogRoot 'host.stdout.log') `
         -RedirectStandardError (Join-Path $taskLogRoot 'host.stderr.log') -PassThru
 }

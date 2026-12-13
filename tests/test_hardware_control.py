@@ -6,9 +6,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
-from audio.tts.voxcpm_engine import AudioChunk
+from audio.pcm import AudioChunk
 from host_service.hardware_control import DeviceLink, HardwareControl, SpeakRequest, install_control_routes
-from host_service.pipeline import HostPipeline
+from host_service.bridge_pipeline import BridgePipeline
 from host_service.server import create_app
 
 
@@ -24,20 +24,14 @@ class FakeTTS:
         yield AudioChunk(bytes(32000), 16000, 1, 16, 0, True)
 
 
-class NoBrain:
-    def process_stream(self, *args, **kwargs):
-        raise AssertionError('hardware speech must not invoke a brain')
-
-    def close(self, **kwargs):
-        pass
-
-
 def test_full_websocket_speech_requires_device_confirmation(monkeypatch, tmp_path):
-    monkeypatch.setenv('TOPPET_CONTROL_TOKEN_FILE', str(tmp_path / 'token'))
+    monkeypatch.delenv('TOPPET_CONTROL_TOKEN_FILE', raising=False)
+    token_file = tmp_path / 'bridge-host-token'
+    token_file.write_text('test-token', encoding='utf-8')
     tts = FakeTTS()
-    pipeline = HostPipeline(NoBrain(), type('ASR', (), {'engine_name': 'fake'})(), tts, character_id='personal')
+    pipeline = BridgePipeline(type('ASR', (), {'engine_name': 'fake'})(), tts,
+                              {'hostTokenFile': str(token_file)})
     app = create_app(pipeline)
-    app.state.hardware._token = 'test-token'
     headers = {'Authorization': 'Bearer test-token'}
     with TestClient(app, client=('127.0.0.1', 12345)) as client:
         with client.websocket_connect('/ws') as ws:

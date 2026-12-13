@@ -1,5 +1,1 @@
-"""TopPet Windows host service."""
-
-from .pipeline import HostPipeline, PipelineResult
-
-__all__ = ["HostPipeline", "PipelineResult"]
+"""TopPet Windows host service for the QQ Bridge hardware channel."""

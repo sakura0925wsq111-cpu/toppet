@@ -9,20 +9,12 @@ import requests
 from common.audio_capture import capture_enabled, save_pcm
 
 from .base_tts import TTSEngine
-from .voxcpm_engine import AudioChunk, IncrementalPCMResampler
+from audio.pcm import AudioChunk, IncrementalPCMResampler
 
 
 def resolve_tts_config(profile: dict) -> dict:
     config = dict(profile.get('tts', {}))
-    override = os.getenv('TOPPET_TTS_ENGINE', '').strip().lower()
     config['qwen_runtime'] = os.getenv('TOPPET_QWEN_RUNTIME', config.get('qwen_runtime', 'baseline'))
-    if override and override not in {'qwen', 'voxcpm', 'edge'}:
-        raise ValueError(f'Unknown TOPPET_TTS_ENGINE: {override}')
-    if override and override != config.get('engine'):
-        config['engine'] = override
-        if override in {'qwen', 'voxcpm'}:
-            config['api_url'] = 'http://127.0.0.1:' + ('9891' if override == 'qwen' else '9890')
-            config['voice'] = 'qwen-user-20261028' if override == 'qwen' else 'laoshaozi-personal'
     return config
 
 

@@ -38,7 +38,7 @@ Invoke-RestMethod http://127.0.0.1:8765/health
 历史真机已验证实体按键语音经大肥鱼回复，并由设备回报完整播放。启用共同人格后的 6 轮普通对话，从松键到设备首次写入 I2S 平均 7.16 秒。该时间来自设备回报。实时 QQ 收发、物理打断延迟和设备长稳仍需随当前部署复测。 [共享人格验证记录](docs/shared-persona.md) · [延迟优化记录](docs/latency-optimization-2026-10-29.md)
 
 ```powershell
-python -m pip install pytest pyserial
+python -m pip install -r requirements.txt pytest
 python -m pytest -q tests/test_bridge_pipeline.py tests/test_hardware_control.py tests/test_hardware_caption_pages.py tests/test_qwen_buffered_decode.py
 ```
 
@@ -48,4 +48,4 @@ python -m pytest -q tests/test_bridge_pipeline.py tests/test_hardware_control.py
 - [共享人格与记忆](docs/shared-persona.md)
 - [TopPet 主机协议](docs/host-service.md)
 - [固件构建、烧录与配网](firmware/README.md)
-- [旧功能、兼容入口与历史资料](docs/legacy-features.md)
+- [已移除功能与历史资料](docs/legacy-features.md)

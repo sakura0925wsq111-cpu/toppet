@@ -7,9 +7,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from systems.idle_scheduler import IDLE_ACTION_POOL
-
-
 ROOT = Path(__file__).resolve().parents[1]
 FIRMWARE_SOURCE = ROOT / "firmware" / "toppet_pet" / "toppet_pet.ino"
 GENERATOR_PATH = ROOT / "firmware" / "tools" / "generate_expression_assets.py"
@@ -112,7 +109,7 @@ class FirmwareExpressionUiTests(unittest.TestCase):
         self.assertIn('startsWith("TEST_TONE ")', source)
         self.assertIn("ACK TEST_TONE", source)
 
-    def test_firmware_idle_pool_matches_desktop_pool(self):
+    def test_firmware_idle_pool_uses_available_expressions(self):
         source = FIRMWARE_SOURCE.read_text(encoding="utf-8")
         pool_block = re.search(
             r"IDLE_EXPRESSION_ACTIONS\[\][^\{]*\{(?P<body>.*?)\};",
@@ -126,11 +123,9 @@ class FirmwareExpressionUiTests(unittest.TestCase):
                 r'\{"([A-Z_]+)",\s*(\d+)\}', pool_block.group("body")
             )
         }
-        desktop_pool = {
-            action.expression: round(action.weight * 10)
-            for action in IDLE_ACTION_POOL
-        }
-        self.assertEqual(firmware_pool, desktop_pool)
+        self.assertTrue(firmware_pool)
+        self.assertTrue(all(weight > 0 for weight in firmware_pool.values()))
+        self.assertLessEqual(firmware_pool.keys(), _load_generator().EXPRESSIONS.keys())
 
 
 if __name__ == "__main__":

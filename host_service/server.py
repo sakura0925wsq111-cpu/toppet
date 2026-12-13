@@ -9,25 +9,19 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import base64
 import logging
 import os
-import threading
 import uuid
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, Header, HTTPException, Request, WebSocket
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, WebSocket
 import uvicorn
 
-from core.config import PetConfig
-
-from .pipeline import HostPipeline, PipelineCancelled
+from .bridge_pipeline import BridgePipeline, PipelineCancelled
 from .hardware_control import DeviceLink, HardwareControl, install_control_routes
-from .voxcpm_service import VoxCPMServiceController, VoxCPMStartupError
 from .qwen_service import QwenServiceController
-from audio.tts.qwen_engine import resolve_tts_config
+from audio.tts.qwen_engine import QwenTTSEngine, resolve_tts_config
 
 logger = logging.getLogger("toppet.host_service")
 
@@ -36,44 +30,19 @@ def _new_session_id() -> str:
     return uuid.uuid4().hex
 
 
-def _header_int(value: str | None, default: int) -> int:
-    try:
-        return int(value) if value is not None else default
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail="invalid audio header") from exc
-
-
-def create_app(
-    pipeline: HostPipeline | None = None,
-    voxcpm_service: VoxCPMServiceController | None = None,
-) -> FastAPI:
-    service = pipeline or HostPipeline.from_config()
-    hardware = HardwareControl(service.tts_engine)
-    voice_service = voxcpm_service
-    autostart_voxcpm = os.getenv("TOPPET_VOXCPM_AUTOSTART", "1").lower() not in {
-        "0",
-        "false",
-        "no",
-    }
-    if voice_service is None and service.requires_voxcpm and autostart_voxcpm:
-        voice_service = VoxCPMServiceController(
-            max_wait=float(os.getenv("TOPPET_VOXCPM_STARTUP_TIMEOUT", "180"))
-        )
-    if voice_service is None and service.requires_qwen:
-        manager = getattr(service, "character_manager", None) or service.brain.character_manager
-        profile = manager.get_profile(service.character_id)
+def create_app(pipeline: BridgePipeline | None = None) -> FastAPI:
+    service = pipeline or BridgePipeline.from_bridge_config()
+    hardware = HardwareControl(service.tts_engine, token_file=service.channel_config.get("hostTokenFile"))
+    voice_service = None
+    if isinstance(service.tts_engine, QwenTTSEngine):
+        profile = service.character_manager.get_profile(service.character_id)
         voice_service = QwenServiceController(resolve_tts_config(profile))
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         try:
             if voice_service is not None:
-                try:
-                    await asyncio.to_thread(voice_service.start_and_wait)
-                except VoxCPMStartupError:
-                    logger.exception(
-                        "Automatic VoxCPM2 startup failed; cloned speech remains unavailable and no substitute voice will be used"
-                    )
+                await asyncio.to_thread(voice_service.start_and_wait)
             await asyncio.to_thread(service.preload)
             yield
         finally:
@@ -100,24 +69,9 @@ def create_app(
             "character_id": service.character_id,
             "asr": service.asr_name,
             "tts": service.tts_name,
-            "chat_backend": getattr(service, "chat_backend", "petbrain"),
+            "chat_backend": service.chat_backend,
             "speaker_gain_db": hardware.speaker_gain_db,
             "tts_delivery_mode": getattr(service.tts_engine, 'delivery_mode', None),
-        }
-
-    @app.get("/api/v1/info")
-    async def info() -> dict[str, object]:
-        return {
-            "protocol": "toppet-host/v1",
-            "character_id": service.character_id,
-            "audio_input": {
-                "formats": ["audio/wav", "application/octet-stream"],
-                "sample_rate": 16_000,
-                "channels": 1,
-                "bits_per_sample": 16,
-            },
-            "websocket": "/ws",
-            "http_voice": "/api/v1/voice",
         }
 
     @app.get("/api/v2/info")
@@ -142,54 +96,6 @@ def create_app(
             "records": service.latency.records(),
         }
 
-    @app.post("/api/v1/cancel/{session_id}")
-    async def cancel(session_id: str) -> dict[str, object]:
-        return {"cancelled": service.cancel_session(session_id), "session_id": session_id}
-
-    @app.post("/api/v1/voice")
-    async def voice(
-        request: Request,
-        x_top_pet_device_id: str | None = Header(default=None),
-        x_top_pet_session_id: str | None = Header(default=None),
-        x_top_pet_sample_rate: str | None = Header(default=None),
-        x_top_pet_channels: str | None = Header(default=None),
-        x_top_pet_bits: str | None = Header(default=None),
-    ) -> JSONResponse:
-        payload = await request.body()
-        session_id = x_top_pet_session_id or _new_session_id()
-        device_id = x_top_pet_device_id or "http-client"
-        try:
-            result = await service.process_audio(
-                payload,
-                session_id=session_id,
-                device_id=device_id,
-                content_type=request.headers.get("content-type", ""),
-                sample_rate=_header_int(x_top_pet_sample_rate, 16_000),
-                channels=_header_int(x_top_pet_channels, 1),
-                bits_per_sample=_header_int(x_top_pet_bits, 16),
-            )
-        except PipelineCancelled as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        except Exception as exc:
-            logger.exception("HTTP voice pipeline failed")
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
-
-        return JSONResponse(
-            {
-                "protocol": "toppet-host/v1",
-                "session_id": result.session_id,
-                "device_id": result.device_id,
-                "character_id": result.character_id,
-                "transcript": result.transcript,
-                "emotion": result.emotion,
-                "reply": result.reply,
-                "audio_format": result.audio_format,
-                "audio_base64": base64.b64encode(result.audio).decode("ascii"),
-            }
-        )
-
     @app.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket) -> None:
         await websocket.accept()
@@ -208,7 +114,7 @@ def create_app(
             ):
                 await _handle_v2_websocket(websocket, service, command, hardware)
             else:
-                await _handle_v1_websocket(websocket, service, first)
+                await websocket.close(code=1002, reason="toppet-host/v2 is required")
         except Exception as exc:
             logger.exception("WebSocket pipeline failed")
             await _try_send(websocket, {
@@ -221,100 +127,9 @@ def create_app(
     return app
 
 
-async def _handle_v1_websocket(
-    websocket: WebSocket,
-    service: HostPipeline,
-    first_message: dict[str, object],
-) -> None:
-    """Compatibility implementation of the original one-shot v1 socket."""
-    session_id = _new_session_id()
-    device_id = "websocket-client"
-    sample_rate = 16_000
-    channels = 1
-    bits_per_sample = 16
-    content_type = "application/octet-stream"
-    chunks: list[bytes] = []
-    message: dict[str, object] | None = first_message
-    while True:
-        if message is None:
-            message = await websocket.receive()
-        if message.get("type") == "websocket.disconnect":
-            return
-        if message.get("bytes") is not None:
-            chunks.append(message["bytes"])
-            message = None
-            continue
-        command = _json_message(str(message["text"])) if message.get("text") else {}
-        command_type = command.get("type")
-        if command_type == "hello":
-            device_id = str(command.get("device_id", device_id))
-            await websocket.send_json({
-                "type": "hello_ack",
-                "protocol": "toppet-host/v1",
-                "session_id": session_id,
-                "character_id": service.character_id,
-            })
-        elif command_type == "audio_start":
-            session_id = str(command.get("session_id", session_id))
-            sample_rate = int(command.get("sample_rate", 16_000))
-            channels = int(command.get("channels", 1))
-            bits_per_sample = int(command.get("bits_per_sample", 16))
-            content_type = str(command.get("content_type", content_type))
-            chunks.clear()
-            await websocket.send_json({
-                "type": "state",
-                "session_id": session_id,
-                "state": "LISTENING",
-            })
-        elif command_type == "audio_end":
-            break
-        elif command_type in {"cancel", "abort"}:
-            service.cancel_session(session_id)
-            await websocket.send_json({"type": "cancelled", "session_id": session_id})
-            return
-        message = None
-
-    async def emit(event: dict[str, object]) -> None:
-        await websocket.send_json(event)
-
-    try:
-        result = await service.process_audio(
-            b"".join(chunks),
-            session_id=session_id,
-            device_id=device_id,
-            content_type=content_type,
-            sample_rate=sample_rate,
-            channels=channels,
-            bits_per_sample=bits_per_sample,
-            emit=emit,
-        )
-        await websocket.send_json({
-            "type": "audio_start",
-            "session_id": result.session_id,
-            "format": result.audio_format,
-            "bytes": len(result.audio),
-        })
-        for offset in range(0, len(result.audio), 2048):
-            await websocket.send_bytes(result.audio[offset:offset + 2048])
-        await websocket.send_json({
-            "type": "audio_end",
-            "session_id": result.session_id,
-            "state": "IDLE",
-        })
-    except PipelineCancelled:
-        await _try_send(websocket, {"type": "cancelled", "session_id": session_id})
-    except ValueError as exc:
-        await _try_send(websocket, {
-            "type": "error",
-            "session_id": session_id,
-            "code": "INVALID_AUDIO_OR_TRANSCRIPT",
-            "message": str(exc),
-        })
-
-
 async def _handle_v2_websocket(
     websocket: WebSocket,
-    service: HostPipeline,
+    service: BridgePipeline,
     hello: dict[str, Any],
     hardware: HardwareControl | None = None,
 ) -> None:
@@ -372,7 +187,7 @@ async def _handle_v2_websocket(
         device_id, "remote_control_v1" in hello.get("capabilities", []),
         send_json, send_control_audio, activate_control, release_control,
         resume_input=lambda session_id: active_session == session_id
-            and getattr(service, "chat_backend", "") == "qq-bridge" and service.input_ready(session_id),
+            and service.input_ready(session_id),
     )
     if hardware is not None:
         hardware.attach(control_link)
@@ -396,7 +211,6 @@ async def _handle_v2_websocket(
 
     async def run_pipeline(session_id: str, pcm: bytes) -> None:
         nonlocal active_session
-        first_audio_sent = False
         pipeline_ok = False
 
         async def emit(event: dict[str, object]) -> None:
@@ -404,39 +218,12 @@ async def _handle_v2_websocket(
                 return
             await send_json(event)
 
-        async def send_audio(chunk) -> None:
-            nonlocal first_audio_sent
-            if active_session != session_id:
-                return
-            async with send_lock:
-                if active_session != session_id:
-                    return
-                await websocket.send_json({
-                    "type": "tts_audio",
-                    "session_id": session_id,
-                    "sequence": chunk.sequence,
-                    "bytes": len(chunk.pcm),
-                    "is_final": chunk.is_final,
-                    "buffer_bytes": 0,
-                })
-                await websocket.send_bytes(chunk.pcm)
-            if not first_audio_sent:
-                first_audio_sent = True
-                service.latency.record(
-                    "first_audio_frame_sent",
-                    session_id=session_id,
-                    device_id=device_id,
-                    sequence=chunk.sequence,
-                    buffer_bytes=len(chunk.pcm),
-                )
-
         try:
             await service.process_streamed_audio(
                 pcm,
                 session_id=session_id,
                 device_id=device_id,
                 emit=emit,
-                send_audio=send_audio,
             )
             pipeline_ok = True
         except PipelineCancelled:
@@ -664,7 +451,6 @@ def main() -> None:
     parser.add_argument("--asr-model", default=os.getenv("TOPPET_ASR_MODEL", "small"))
     parser.add_argument("--asr-device", default="cpu")
     parser.add_argument("--asr-compute-type", default="int8")
-    parser.add_argument("--chat-backend", choices=["qq-bridge", "petbrain"], default=os.getenv("TOPPET_CHAT_BACKEND", "qq-bridge"))
     parser.add_argument("--bridge-config", default=os.getenv("TOPPET_BRIDGE_CONFIG"))
     args = parser.parse_args()
 
@@ -672,13 +458,13 @@ def main() -> None:
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
-    if args.chat_backend == "qq-bridge":
-        from .bridge_pipeline import BridgePipeline
-        pipeline = BridgePipeline.from_bridge_config(args.bridge_config, character_id=args.character,
-            asr_model=args.asr_model, asr_device=args.asr_device, asr_compute_type=args.asr_compute_type)
-    else:
-        pipeline = HostPipeline.from_config(PetConfig(), character_id=args.character,
-            asr_model=args.asr_model, asr_device=args.asr_device, asr_compute_type=args.asr_compute_type)
+    pipeline = BridgePipeline.from_bridge_config(
+        args.bridge_config,
+        character_id=args.character,
+        asr_model=args.asr_model,
+        asr_device=args.asr_device,
+        asr_compute_type=args.asr_compute_type,
+    )
     app = create_app(pipeline)
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
 

@@ -1,10 +1,12 @@
-"""Microphone -> Whisper -> qq-bridge. No PetBrain/client/history is created."""
+"""Route a physical microphone turn to the bound QQ Bridge session."""
 from __future__ import annotations
 
 import asyncio
 import json
 import os
 import logging
+import threading
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -16,15 +18,37 @@ from audio.tts.qwen_engine import QwenTTSEngine, resolve_tts_config
 from systems.character_manager import CharacterManager
 from common.audio_capture import save_pcm, save_metadata
 from .audio import validate_audio_parameters
-from .pipeline import HostPipeline, PipelineCancelled, PipelineResult
+from .latency import LatencyTracker
 
 
-class BridgePipeline(HostPipeline):
+@dataclass(frozen=True)
+class PipelineResult:
+    session_id: str
+    device_id: str
+    character_id: str
+    transcript: str
+    emotion: str
+    reply: str
+    audio: bytes
+    audio_format: str
+
+
+class PipelineCancelled(RuntimeError):
+    """Raised when a host request is cancelled before completion."""
+
+
+class BridgePipeline:
     chat_backend = "qq-bridge"
 
     def __init__(self, asr_engine, tts_engine, channel_config, *, character_id="personal", character_manager=None,
                  client_factory=None):
-        super().__init__(None, asr_engine, tts_engine, character_id=character_id)
+        self.asr_engine = asr_engine
+        self.tts_engine = tts_engine
+        self.character_id = character_id
+        self.latency = LatencyTracker()
+        self._lock = asyncio.Lock()
+        self._active_cancellations: dict[str, threading.Event] = {}
+        self._cancellation_lock = threading.Lock()
         self.character_manager = character_manager or CharacterManager()
         self.channel_config = channel_config
         self._ready_inputs = set()
@@ -49,6 +73,48 @@ class BridgePipeline(HostPipeline):
         asr = IsolatedWhisperEngine(model_size=asr_model, device=asr_device, compute_type=asr_compute_type)
         return cls(asr, tts, config, character_id=character_id, character_manager=manager)
 
+    @property
+    def asr_name(self) -> str:
+        return self.asr_engine.engine_name
+
+    @property
+    def tts_name(self) -> str:
+        return self.tts_engine.engine_name
+
+    def preload(self) -> None:
+        preload = getattr(self.asr_engine, "preload", None)
+        if callable(preload):
+            preload()
+
+    def session_cancel_event(self, session_id: str) -> threading.Event:
+        with self._cancellation_lock:
+            event = self._active_cancellations.get(session_id)
+            if event is None:
+                event = threading.Event()
+                self._active_cancellations[session_id] = event
+        return event
+
+    def cancel_session(self, session_id: str) -> bool:
+        with self._cancellation_lock:
+            event = self._active_cancellations.get(session_id)
+        if event is None:
+            return False
+        event.set()
+        return True
+
+    def _unregister_session(
+        self, session_id: str, cancel_event: threading.Event | None = None
+    ) -> None:
+        with self._cancellation_lock:
+            current = self._active_cancellations.get(session_id)
+            if cancel_event is None or current is cancel_event:
+                self._active_cancellations.pop(session_id, None)
+
+    @staticmethod
+    def _check_cancel(cancel_event: threading.Event) -> None:
+        if cancel_event.is_set():
+            raise PipelineCancelled("session cancelled")
+
     def input_ready(self, session_id):
         return session_id in self._ready_inputs and not self.session_cancel_event(session_id).is_set()
 
@@ -61,11 +127,8 @@ class BridgePipeline(HostPipeline):
                    "headers": {"authorization": "Bearer " + token}, "timeout": 6.0, "trust_env": False}
         return self.client_factory(**options) if self.client_factory else httpx.AsyncClient(**options)
 
-    async def process_audio(self, *args, **kwargs):
-        raise ValueError("qq-bridge hardware chat requires the device WebSocket v2 channel")
-
     async def process_streamed_audio(self, pcm, *, session_id, device_id, sample_rate=16000,
-                                     channels=1, bits_per_sample=16, emit=None, send_audio=None):
+                                     channels=1, bits_per_sample=16, emit=None):
         validate_audio_parameters(sample_rate, channels, bits_per_sample)
         if device_id != self.channel_config["deviceId"]:
             raise ValueError("device is not bound to this qq-bridge user")
@@ -87,7 +150,7 @@ class BridgePipeline(HostPipeline):
                                         sample_rate=sample_rate, device_id=device_id,
                                         asr=self.asr_name)
                 self.latency.record("asr_started", session_id=session_id, device_id=device_id)
-                transcript = (await asyncio.to_thread(self._transcribe_pcm, pcm, sample_rate)).strip()
+                transcript = (await asyncio.to_thread(self.asr_engine.transcribe_pcm, pcm, sample_rate)).strip()
                 await asyncio.to_thread(save_metadata, "microphone", session_id,
                                         transcript=transcript)
                 self._check_cancel(cancelled)
@@ -130,8 +193,9 @@ class BridgePipeline(HostPipeline):
             self._unregister_session(session_id, cancelled)
 
     def close(self):
-        for event in self._active_cancellations.values():
-            event.set()
+        with self._cancellation_lock:
+            for event in self._active_cancellations.values():
+                event.set()
         close = getattr(self.asr_engine, 'close', None)
         if callable(close):
             close()

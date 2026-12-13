@@ -94,9 +94,10 @@ class Action:
 
 
 class HardwareControl:
-    def __init__(self, tts_engine, *, token=None, handshake_timeout=3.0, playback_timeout=90.0):
+    def __init__(self, tts_engine, *, token=None, token_file=None, handshake_timeout=3.0, playback_timeout=90.0):
         self.tts = tts_engine
         self._token = token
+        self._token_file = token_file
         self.handshake_timeout = handshake_timeout
         self.playback_timeout = playback_timeout
         self.speaker_gain_db = float(os.getenv("TOPPET_SPEAKER_GAIN_DB", "0"))
@@ -107,7 +108,7 @@ class HardwareControl:
 
     def token(self):
         if self._token is None:
-            path = Path(os.getenv("TOPPET_CONTROL_TOKEN_FILE", str(LOGS_DIR / "hardware-control.token")))
+            path = Path(os.getenv("TOPPET_CONTROL_TOKEN_FILE", str(self._token_file or LOGS_DIR / "hardware-control.token")))
             path.parent.mkdir(parents=True, exist_ok=True)
             try:
                 self._token = path.read_text(encoding="utf-8").strip()

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections import deque
 
-from audio.tts.voxcpm_engine import AudioChunk
+from audio.pcm import AudioChunk
 from .subtitle import build_response_ui_event
 
 

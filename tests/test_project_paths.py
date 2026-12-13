@@ -17,7 +17,6 @@ from common.paths import (  # noqa: E402
     WHISPER_MODELS_DIR,
 )
 from systems.character_manager import CharacterManager  # noqa: E402
-from systems.voxcpm_service_manager import DEFAULT_REFERENCE_PATH  # noqa: E402
 
 
 class ProjectPathTests(unittest.TestCase):
@@ -30,7 +29,6 @@ class ProjectPathTests(unittest.TestCase):
         )
 
     def test_audio_assets_are_resolved_independently_of_working_directory(self):
-        self.assertEqual(DEFAULT_REFERENCE_PATH, VOICE_REFERENCE_FILE)
         self.assertTrue(VOICE_REFERENCE_FILE.is_file())
         self.assertEqual(
             Path(FasterWhisperEngine.DEFAULT_MODEL_DIR),

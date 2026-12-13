@@ -5,7 +5,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from audio.asr.whisper_asr import FasterWhisperEngine
-from audio.tts.voxcpm_engine import AudioChunk
+from audio.pcm import AudioChunk
 from host_service.subtitle import paginate_subtitle_text, _wrap_all_lines, MAX_LINES, build_response_ui_event
 from host_service.hardware_control import HardwareControl, DeviceLink, SpeakRequest
 

@@ -3,7 +3,7 @@ import asyncio
 import numpy as np
 import pytest
 
-from audio.tts.voxcpm_engine import AudioChunk
+from audio.pcm import AudioChunk
 from host_service.hardware_control import HardwareControl, DeviceLink, SpeakRequest
 
 

@@ -1,9 +1,8 @@
-"""Existing desktop tests also instantiate real memories: isolate all runtime writes."""
+"""Keep pytest temporary files in the configured test workspace."""
 from pathlib import Path
 import os
 import tempfile
 import uuid
-import pytest
 
 
 def pytest_configure(config):
@@ -15,11 +14,3 @@ def pytest_configure(config):
     tempfile.tempdir = None
     if not config.option.basetemp:
         config.option.basetemp = str(root / uuid.uuid4().hex)
-
-
-@pytest.fixture(autouse=True)
-def isolated_runtime(monkeypatch, tmp_path):
-    import core.pet_brain
-    import core.long_term_memory
-    monkeypatch.setattr(core.pet_brain, "LOGS_DIR", tmp_path)
-    monkeypatch.setattr(core.long_term_memory, "LOGS_DIR", tmp_path)

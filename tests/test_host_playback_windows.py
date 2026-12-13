@@ -1,60 +1,13 @@
 from __future__ import annotations
 
 import asyncio
-import json
-import random
 import threading
 from collections import deque
-from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import patch
 
 import pytest
 
-from core.sentence_chunker import SentenceChunker
-from host_service.pipeline import HostPipeline, PipelineCancelled
-from host_service.playback_windows import PlaybackWindowWriter, DEFAULT_WINDOW_BYTES
-from audio.tts.voxcpm_engine import AudioChunk
-
-
-TEXT = "今天的事情可以慢一点处理，不用一口气把所有问题都解决。先选一个最容易开始的小步骤，做完以后再看看接下来想做什么。如果暂时还没想好，也可以先坐一会儿，把刚才没说完的话慢慢讲清楚。"
-
-
-def chunks_for(text, sizes):
-    chunker = SentenceChunker(min_chars=4, max_chars=14, comma_chars=8)
-    parts = []
-    position = 0
-    for size in sizes:
-        parts.extend(chunker.feed(text[position:position + size]))
-        position += size
-    parts.extend(chunker.feed(text[position:]))
-    return parts + chunker.flush()
-
-
-@pytest.mark.parametrize("width", [1, 2, 3, 7, 14, 88, 10000])
-def test_boundaries_are_lossless_bounded_and_independent_of_delta_width(width):
-    reference = chunks_for(TEXT, [1] * len(TEXT))
-    actual = chunks_for(TEXT, [width] * (len(TEXT) // width))
-    assert actual == reference
-    assert "".join(actual) == TEXT
-    assert all(0 < len(part) <= 14 for part in actual)
-
-
-def test_random_partitions_and_whitespace_do_not_change_boundaries_or_drop_text():
-    rng = random.Random(42)
-    for text in (TEXT, "嗯。  你好呀！\nNext; 好吗？ " * 10, "无标点" * 100):
-        expected = chunks_for(text, [1] * len(text))
-        for _ in range(10):
-            sizes = []
-            remaining = len(text)
-            while remaining:
-                size = min(remaining, rng.randint(1, 25))
-                sizes.append(size)
-                remaining -= size
-            actual = chunks_for(text, sizes)
-            assert actual == expected
-            assert "".join(actual) == text
-            assert all(len(part) <= 14 for part in actual)
+from host_service.bridge_pipeline import PipelineCancelled
+from host_service.playback_windows import DEFAULT_WINDOW_BYTES, PlaybackWindowWriter
 
 
 @pytest.fixture(autouse=True)
@@ -210,7 +163,7 @@ def test_cancelled_window_does_not_emit_a_late_tail():
 @pytest.mark.parametrize("value", [1, 5120, 16000, 25000, True, -25600, 25600.0])
 def test_window_configuration_cannot_silently_shrink_into_an_unsafe_ready_queue(value):
     with pytest.raises(ValueError):
-        HostPipeline(None, None, None, playback_window_bytes=value)
+        make_writer(window=value)
 
 
 def test_existing_receiver_ready_queue_and_ring_backpressure_accept_a_long_burst():
@@ -258,103 +211,3 @@ def test_existing_receiver_ready_queue_and_ring_backpressure_accept_a_long_burst
         consume()
     assert consumed == 500 * 4096
     assert not queue and maximum <= 16
-
-
-def test_from_config_pins_existing_configured_three_steps_without_changing_voice():
-    profile = {"tts": {"engine": "voxcpm", "voice": "test-original-voice", "inference_steps": 3,
-                       "adaptive_inference_steps": [3, 4], "allow_voice_fallback": False}}
-    brain = SimpleNamespace(character_manager=SimpleNamespace(get_profile=lambda _: profile))
-    with patch("host_service.pipeline.PetBrain", return_value=brain):
-        pipeline = HostPipeline.from_config()
-    assert pipeline.tts_engine._adaptive_steps == (3,)
-    assert pipeline.tts_engine.voice_id == "test-original-voice"
-    assert pipeline.playback_window_bytes == 25600
-    assert pipeline.initial_playback_window_bytes == 40960
-
-
-def test_cancel_during_real_window_forwarding_closes_producer_and_sends_no_late_pcm():
-    class ASR:
-        def transcribe_pcm(self, pcm, sample_rate=16000):
-            return "固定测试"
-    class Brain:
-        def process_stream(self, text, on_emotion, on_text_delta, cancel_event):
-            on_emotion("NEUTRAL")
-            on_text_delta("这是固定的测试句子。")
-            return SimpleNamespace(content="这是固定的测试句子。", emotion="NEUTRAL")
-    class TTS:
-        generated = 0
-        closed = False
-        def synthesize_stream(self, text, cancel_event=None):
-            try:
-                for sequence in range(20):
-                    self.generated += 1
-                    yield AudioChunk(bytes(4096), 16000, 1, 16, sequence, sequence == 19)
-            finally:
-                self.closed = True
-    tts = TTS()
-    pipeline = HostPipeline(Brain(), ASR(), tts)
-    sent, events = [], []
-    async def emit(event):
-        events.append(event)
-    async def sink(chunk):
-        sent.append(chunk)
-        pipeline.cancel_session("cancel-window")
-    with pytest.raises(PipelineCancelled):
-        asyncio.run(pipeline.process_streamed_audio(bytes(640), session_id="cancel-window",
-                    device_id="test", emit=emit, send_audio=sink))
-    assert tts.generated == 10
-    assert tts.closed and len(sent) == 1
-    assert not any(e["type"] == "tts_stop" for e in events)
-
-
-def test_existing_v2_websocket_consumer_can_read_windowed_headers_and_binary_pcm():
-    from fastapi.testclient import TestClient
-    from host_service.server import create_app
-    class ASR:
-        engine_name = "contract-asr"
-        def transcribe_pcm(self, pcm, sample_rate=16000):
-            return "测试输入"
-    class Brain:
-        def process_stream(self, text, on_emotion, on_text_delta, cancel_event):
-            on_emotion("NEUTRAL")
-            on_text_delta("这是完整的测试句子。")
-            return SimpleNamespace(content="这是完整的测试句子。", emotion="NEUTRAL")
-        def close(self, wait=False):
-            pass
-    class TTS:
-        engine_name = "contract-tts"
-        def synthesize_stream(self, text, cancel_event=None):
-            for seq in range(40):
-                yield AudioChunk(b"\x01\x00" * 2048, 16000, 1, 16, seq, seq == 39)
-    pipeline = HostPipeline(Brain(), ASR(), TTS())
-    with TestClient(create_app(pipeline)) as client:
-        with client.websocket_connect("/ws") as websocket:
-            websocket.send_json({"type": "hello", "protocol": "toppet-host/v2", "device_id": "contract",
-                "audio": {"format": "pcm_s16le", "sample_rate": 16000, "channels": 1, "bits_per_sample": 16, "frame_ms": 20}})
-            assert websocket.receive_json()["type"] == "hello_ack"
-            websocket.send_json({"type": "listen_start", "session_id": "windows"})
-            assert websocket.receive_json()["state"] == "LISTENING"
-            websocket.send_json({"type": "mic_frame", "session_id": "windows", "sequence": 0, "bytes": 640})
-            websocket.send_bytes(bytes(640))
-            websocket.send_json({"type": "listen_stop", "session_id": "windows"})
-            written = declared = sequence = units = 0
-            while True:
-                event = websocket.receive_json()
-                assert event["session_id"] == "windows"
-                if event["type"] == "tts_sentence_ready":
-                    assert written == declared == event["stream_offset"]
-                    assert event["sequence"] == sequence
-                    assert event["bytes"] > 0
-                    declared += event["bytes"]
-                    units += 1
-                elif event["type"] == "tts_audio":
-                    pcm = websocket.receive_bytes()
-                    assert len(pcm) == event["bytes"]
-                    assert event["sequence"] == sequence
-                    sequence += 1
-                    written += len(pcm)
-                    assert written <= declared
-                elif event["type"] == "tts_stop":
-                    break
-            assert written == declared == 40 * 4096 + 4 * 640
-            assert units > 1

@@ -7,7 +7,6 @@ from unittest.mock import patch
 import pytest
 
 from audio.tts.qwen_engine import QwenTTSEngine, resolve_tts_config
-from host_service.pipeline import HostPipeline
 from host_service.qwen_service import QwenServiceController
 
 
@@ -73,25 +72,6 @@ def test_wrong_voice_is_rejected_and_connection_is_closed():
 def test_empty_stream_is_an_error():
     with pytest.raises(RuntimeError, match='no PCM'):
         list(engine(Response(b'')).synthesize_stream('你好'))
-
-
-def test_qwen_config_selects_own_service_without_voxcpm_autostart(monkeypatch):
-    monkeypatch.delenv('TOPPET_TTS_ENGINE', raising=False)
-    profile = {'tts': {'engine': 'qwen', 'voice': 'qwen-user-20261028'}}
-    brain = SimpleNamespace(character_manager=SimpleNamespace(get_profile=lambda _: profile))
-    with patch('host_service.pipeline.PetBrain', return_value=brain):
-        pipeline = HostPipeline.from_config()
-    assert pipeline.requires_qwen and not pipeline.requires_voxcpm
-    assert pipeline.tts_engine.voice_id == 'qwen-user-20261028'
-
-
-def test_explicit_voxcpm_switch_uses_original_port_and_preserves_profile(monkeypatch):
-    monkeypatch.setenv('TOPPET_TTS_ENGINE', 'voxcpm')
-    profile = {'tts': {'engine': 'qwen', 'api_url': 'http://127.0.0.1:9891'}}
-    config = resolve_tts_config(profile)
-    assert config['api_url'] == 'http://127.0.0.1:9890'
-    assert config['voice'] == 'laoshaozi-personal'
-    assert profile['tts']['engine'] == 'qwen'
 
 
 def test_existing_matching_qwen_service_is_reused_without_ownership():
@@ -162,15 +142,3 @@ def test_first_pcm_is_forwarded_without_waiting_for_next_codec_chunk():
     assert not worker.is_alive() and received and received[0].pcm
     gate.set()
     source.close()
-
-
-def test_fast_qwen_uses_valid_640ms_windows_and_baseline_keeps_original_windows(monkeypatch):
-    profile={'tts':{'engine':'qwen','qwen_runtime':'fast'}}
-    brain=SimpleNamespace(character_manager=SimpleNamespace(get_profile=lambda _:profile))
-    monkeypatch.delenv('TOPPET_QWEN_RUNTIME',raising=False)
-    with patch('host_service.pipeline.PetBrain',return_value=brain):
-        fast=HostPipeline.from_config()
-        profile['tts']['qwen_runtime']='baseline'
-        baseline=HostPipeline.from_config()
-    assert (fast.playback_window_bytes,fast.initial_playback_window_bytes)==(20480,20480)
-    assert (baseline.playback_window_bytes,baseline.initial_playback_window_bytes)==(25600,40960)

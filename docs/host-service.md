@@ -11,7 +11,7 @@ powershell -ExecutionPolicy Bypass -File start-companion.ps1
 Invoke-RestMethod http://127.0.0.1:8765/health
 ```
 
-检查健康接口的 `chat_backend=qq-bridge`。服务依赖和设备绑定见 [QQ Bridge 接入](qq-bridge-hardware-chat.md)。PetBrain 和 VoxCPM2 的旧入口见 [旧功能与兼容入口](legacy-features.md)。
+检查健康接口的 `chat_backend=qq-bridge`。服务依赖和设备绑定见 [QQ Bridge 接入](qq-bridge-hardware-chat.md)。已移除的功能见 [历史功能记录](legacy-features.md)。
 
 ## WebSocket v2 流式协议
 
@@ -73,34 +73,16 @@ Whisper 完成转写后，主机发送 `stt_final`，并将录音会话与文字
 `INVALID_AUDIO_OR_TRANSCRIPT`；服务内部错误使用 `HOST_PIPELINE_ERROR`。连接空闲时
 设备可发送 `ping`，主机返回 `pong`。
 
-## v1 兼容
+## 回放控制
 
-未声明 `protocol: toppet-host/v2` 的连接继续走 `toppet-host/v1`：`audio_start` 后
-上传一个或多个 PCM 二进制块，以 `audio_end` 结束；主机完成整轮处理后发送
-`audio_start`、完整 WAV 二进制分片和 `audio_end`。v1 是诊断/回退路径，不具备首句
-流式延迟优势。HTTP `POST /api/v1/voice` 和 `POST /api/v1/cancel/<session_id>` 同样
-保留。
+QQ Bridge 经本机回放接口下发回复。控制接口只接受回环地址和绑定配置中 `hostTokenFile` 对应的 Bearer 凭据。开发和诊断环境可显式设置 `TOPPET_CONTROL_TOKEN_FILE`。
 
-### HTTP 单次接口
-
-`POST /api/v1/voice`
-
-请求体支持两种形式：
-
-- `audio/wav`：WAV 必须是 16kHz、16bit、单声道。
-- `application/octet-stream`：裸 little-endian PCM，默认同样是 16kHz、16bit、单声道。
-
-可选请求头：
-
-```text
-X-Top-Pet-Device-Id: toppet-evT-01
-X-Top-Pet-Session-Id: <唯一会话 ID>
-X-Top-Pet-Sample-Rate: 16000
-X-Top-Pet-Channels: 1
-X-Top-Pet-Bits: 16
-```
-
-返回 JSON 包含 `transcript`、`emotion`、`reply`、`audio_format` 和 `audio_base64`。此接口保留给旧主机及诊断工具。
+| 接口 | 用途 |
+| --- | --- |
+| `GET /api/control/devices` | 查看连接设备 |
+| `POST /api/control/speak` | 接受设备发声请求 |
+| `GET /api/control/actions/{action_id}` | 查询本轮进度及播放完成状态 |
+| `POST /api/control/stop` | 停止指定动作 |
 
 ## 延迟日志与查询
 

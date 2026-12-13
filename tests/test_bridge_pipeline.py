@@ -7,10 +7,9 @@ from unittest.mock import patch
 import httpx
 import pytest
 
-from host_service.bridge_pipeline import BridgePipeline
+from host_service.bridge_pipeline import BridgePipeline, PipelineCancelled
 from host_service.hardware_control import HardwareControl, DeviceLink, SpeakRequest
-from host_service.pipeline import PipelineCancelled
-from audio.tts.voxcpm_engine import AudioChunk
+from audio.pcm import AudioChunk
 
 
 class NoLocalTTS:
@@ -25,10 +24,8 @@ def pipeline_fixture(tmp_path, handler):
     config = {'enabled': True, 'userQQ': '12345', 'deviceId': 'pet-1', 'port': 8781,
               'gatewayTokenFile': str(token)}
     factory = lambda **kwargs: httpx.AsyncClient(**kwargs, transport=httpx.MockTransport(handler))
-    pipeline = BridgePipeline(SimpleNamespace(engine_name='fake-asr'), NoLocalTTS(), config,
-                              character_manager=SimpleNamespace(), client_factory=factory)
-    pipeline._transcribe_pcm = lambda *args: '你记得我准备的课程吗'
-    return pipeline
+    asr = SimpleNamespace(engine_name='fake-asr', transcribe_pcm=lambda *_: '你记得我准备的课程吗')
+    return BridgePipeline(asr, NoLocalTTS(), config, client_factory=factory)
 
 
 def test_asr_text_enters_gateway_without_brain_or_local_tts(tmp_path):
@@ -45,9 +42,7 @@ def test_asr_text_enters_gateway_without_brain_or_local_tts(tmp_path):
             return httpx.Response(202, json={'turn_id': 'hw-1'})
         return httpx.Response(200, json={'state': 'completed', 'playback_confirmed': True, 'reply': '交通课程。'})
     pipeline = pipeline_fixture(tmp_path, handler)
-    assert pipeline.brain is None
-    with patch('core.pet_brain.PetBrain.process_stream', side_effect=AssertionError('PetBrain must not run')):
-        result = asyncio.run(pipeline.process_streamed_audio(bytes(640), session_id='mic-1', device_id='pet-1'))
+    result = asyncio.run(pipeline.process_streamed_audio(bytes(640), session_id='mic-1', device_id='pet-1'))
     assert result.reply == '交通课程。'
     assert calls == [('POST', '/v1/hardware/turn'), ('GET', '/v1/hardware/turn/hw-1')]
     assert not pipeline.input_ready('mic-1')
@@ -73,23 +68,19 @@ def test_gateway_unavailable_never_falls_back_to_petbrain(tmp_path):
     def handler(request):
         raise httpx.ConnectError('offline')
     pipeline = pipeline_fixture(tmp_path, handler)
-    with patch('core.pet_brain.PetBrain.process_stream', side_effect=AssertionError('no fallback')):
-        with pytest.raises(httpx.ConnectError):
-            asyncio.run(pipeline.process_streamed_audio(bytes(640), session_id='offline', device_id='pet-1'))
+    with pytest.raises(httpx.ConnectError):
+        asyncio.run(pipeline.process_streamed_audio(bytes(640), session_id='offline', device_id='pet-1'))
 
 
-def test_factory_does_not_instantiate_petbrain_or_chat_client(tmp_path):
+def test_factory_selects_buffered_qwen_voice(tmp_path):
     token = tmp_path / 'token'; token.write_text('fixture', encoding='utf-8')
     config = tmp_path / 'channel.json'
     config.write_text(json.dumps({'enabled': True, 'userQQ': '12345', 'deviceId': 'pet-1',
                                  'port': 8781, 'gatewayTokenFile': str(token)}), encoding='utf-8')
     manager = SimpleNamespace(get_profile=lambda _: {'tts': {'engine': 'qwen', 'voice': 'test-voice'}})
-    with patch('core.pet_brain.PetBrain.__init__', side_effect=AssertionError('must not instantiate PetBrain')), \
-            patch('core.client.AIClient.__init__', side_effect=AssertionError('must not instantiate AIClient')), \
-            patch('host_service.bridge_pipeline.CharacterManager', return_value=manager), \
+    with patch('host_service.bridge_pipeline.CharacterManager', return_value=manager), \
             patch('host_service.bridge_pipeline.IsolatedWhisperEngine'):
         pipeline = BridgePipeline.from_bridge_config(config)
-        assert pipeline.brain is None
         assert pipeline.tts_engine.voice_id == 'test-voice'
         assert pipeline.tts_engine.delivery_mode == 'buffered'
 
