@@ -134,8 +134,6 @@ static bool raw_button_pressed = false;
 static bool user_button_pressed = false;
 static uint32_t raw_button_changed_at = 0;
 static ButtonTestState button_test_state = ButtonTestState::IDLE;
-static int16_t *recording_buffer = nullptr;
-static uint32_t recording_bytes = 0;
 static bool audio_ready = false;
 static bool network_ready = false;
 static bool provisioning_active = false;
@@ -150,17 +148,6 @@ static es8311_handle_t es8311_device = nullptr;
 static int16_t audio_read_buffer[AUDIO_READ_BUFFER_BYTES / sizeof(int16_t)];
 static int16_t playback_stereo_buffer[1024];
 
-struct PlaybackWavState {
-  uint8_t header[44];
-  size_t header_bytes = 0;
-  bool ready = false;
-  bool supported = false;
-  uint16_t channels = 0;
-  uint32_t sample_rate = 0;
-  uint16_t bits_per_sample = 0;
-};
-
-static PlaybackWavState playback_wav;
 static bool playback_active = false;
 
 enum class CaptureCommandType : uint8_t { START, STOP };
@@ -350,13 +337,7 @@ void startProvisioningPortal();
 void serviceProvisioningPortal();
 void handleProvisioningRoot();
 void handleProvisioningSave();
-void serviceRecording();
-void finishRecording();
-void uploadRecording();
 void setHostEmotion(const char *emotion, const char *session_id = nullptr);
-void resetPlaybackWav();
-void processPlaybackAudio(const uint8_t *data, size_t length);
-void finishPlaybackAudio();
 bool serviceResponseAnimation();
 bool drawSpeechBubble();
 bool applyHostSubtitle(const char *json);
@@ -1175,241 +1156,11 @@ bool initializeNetwork() {
   return true;
 }
 
-uint16_t readLittleEndian16(const uint8_t *data) {
-  return static_cast<uint16_t>(data[0]) |
-         (static_cast<uint16_t>(data[1]) << 8);
-}
-
-uint32_t readLittleEndian32(const uint8_t *data) {
-  return static_cast<uint32_t>(data[0]) |
-         (static_cast<uint32_t>(data[1]) << 8) |
-         (static_cast<uint32_t>(data[2]) << 16) |
-         (static_cast<uint32_t>(data[3]) << 24);
-}
-
-void resetPlaybackWav() {
-  playback_wav = PlaybackWavState();
-}
-
-void processPlaybackAudio(const uint8_t *data, size_t length) {
-  if (!playback_wav.ready) {
-    const size_t header_remaining = sizeof(playback_wav.header) - playback_wav.header_bytes;
-    const size_t header_copy = length < header_remaining ? length : header_remaining;
-    memcpy(playback_wav.header + playback_wav.header_bytes, data, header_copy);
-    playback_wav.header_bytes += header_copy;
-    data += header_copy;
-    length -= header_copy;
-    if (playback_wav.header_bytes < sizeof(playback_wav.header)) {
-      return;
-    }
-
-    playback_wav.channels = readLittleEndian16(playback_wav.header + 22);
-    playback_wav.sample_rate = readLittleEndian32(playback_wav.header + 24);
-    playback_wav.bits_per_sample = readLittleEndian16(playback_wav.header + 34);
-    playback_wav.ready = true;
-    playback_wav.supported =
-        memcmp(playback_wav.header, "RIFF", 4) == 0 &&
-        memcmp(playback_wav.header + 8, "WAVE", 4) == 0 &&
-        readLittleEndian16(playback_wav.header + 20) == 1 &&
-        (playback_wav.channels == 1 || playback_wav.channels == 2) &&
-        playback_wav.sample_rate == AUDIO_SAMPLE_RATE &&
-        playback_wav.bits_per_sample == 16;
-    debugPrintf("[AUDIO] WAV reply rate=%lu channels=%u bits=%u %s\n",
-                  static_cast<unsigned long>(playback_wav.sample_rate),
-                  playback_wav.channels, playback_wav.bits_per_sample,
-                  playback_wav.supported ? "supported" : "unsupported");
-    if (!playback_wav.supported) {
-      return;
-    }
-  }
-  if (!playback_wav.supported || length == 0) {
-    return;
-  }
-
-  if (playback_wav.channels == 2) {
-    const size_t stereo_bytes = length - (length % (sizeof(int16_t) * 2));
-    if (i2s.write(data, stereo_bytes) != stereo_bytes) {
-      debugPrintln("[AUDIO] ES8311 stereo write failed");
-    }
-    return;
-  }
-
-  const size_t sample_count = length / sizeof(int16_t);
-  size_t offset = 0;
-  while (offset < sample_count) {
-    const size_t chunk_samples =
-        (sample_count - offset) < (sizeof(playback_stereo_buffer) / sizeof(int16_t) / 2)
-            ? (sample_count - offset)
-            : (sizeof(playback_stereo_buffer) / sizeof(int16_t) / 2);
-    for (size_t index = 0; index < chunk_samples; ++index) {
-      const int16_t sample = reinterpret_cast<const int16_t *>(data)[offset + index];
-      playback_stereo_buffer[index * 2] = sample;
-      playback_stereo_buffer[index * 2 + 1] = sample;
-    }
-    const size_t stereo_bytes = chunk_samples * sizeof(int16_t) * 2;
-    if (i2s.write(
-            reinterpret_cast<const uint8_t *>(playback_stereo_buffer),
-            stereo_bytes) != stereo_bytes) {
-      debugPrintln("[AUDIO] ES8311 mono write failed");
-      return;
-    }
-    offset += chunk_samples;
-  }
-}
-
-void finishPlaybackAudio() {
-  // A WebSocket frame may return as soon as its samples are queued. Give the
-  // final DMA block enough time to reach the codec before muting the DAC.
-  if (playback_active) {
-    delay(80);
-  }
-  if (es8311_device != nullptr) {
-    es8311_voice_mute(es8311_device, true);
-  }
-  if (playback_wav.ready && playback_wav.supported) {
-    debugPrintln("[AUDIO] ES8311 reply playback finished");
-  }
-  playback_active = false;
-  i2s.setTimeout(AUDIO_RECORDING_IO_TIMEOUT_MS);
-}
-
 void setHostEmotion(const char *emotion, const char *session_id) {
   if (emotion == nullptr || emotion[0] == '\0') {
     return;
   }
   requestExpression(emotion, session_id);
-}
-
-void uploadRecording() {
-  if (recording_bytes == 0) {
-    return;
-  }
-  if (WiFi.status() != WL_CONNECTED) {
-    network_ready = initializeNetwork();
-  }
-  if (!network_ready || WiFi.status() != WL_CONNECTED) {
-    debugPrintln("[NET] recording kept locally; host link unavailable");
-    return;
-  }
-
-  TopPetWebSocketClient websocket;
-  if (!websocket.connectTo(network_host.c_str(), network_host_port, "/ws")) {
-    debugPrintln("[NET] WebSocket handshake failed");
-    return;
-  }
-
-  const String session_id = String(static_cast<uint32_t>(millis()), HEX);
-  String hello = "{\"type\":\"hello\",\"device_id\":\"";
-  hello += TOPPET_DEVICE_ID;
-  hello += "\"}";
-  String audio_start = "{\"type\":\"audio_start\",\"session_id\":\"";
-  audio_start += session_id;
-  audio_start += "\",\"sample_rate\":16000,\"channels\":1,\"bits_per_sample\":16,\"content_type\":\"application/octet-stream\"}";
-
-  if (!websocket.sendText(hello) || !websocket.sendText(audio_start)) {
-    debugPrintln("[NET] WebSocket metadata send failed");
-    websocket.close();
-    return;
-  }
-
-  constexpr size_t NETWORK_AUDIO_CHUNK_BYTES = 2048;
-  for (uint32_t offset = 0; offset < recording_bytes;
-       offset += NETWORK_AUDIO_CHUNK_BYTES) {
-    const uint32_t remaining = recording_bytes - offset;
-    const size_t chunk_size = remaining < NETWORK_AUDIO_CHUNK_BYTES
-                                  ? remaining
-                                  : NETWORK_AUDIO_CHUNK_BYTES;
-    if (!websocket.sendBinary(
-            reinterpret_cast<const uint8_t *>(recording_buffer) + offset,
-            chunk_size)) {
-      debugPrintf("[NET] PCM upload failed at %lu/%lu bytes\n",
-                    static_cast<unsigned long>(offset),
-                    static_cast<unsigned long>(recording_bytes));
-      websocket.close();
-      return;
-    }
-  }
-
-  if (!websocket.sendText("{\"type\":\"audio_end\"}")) {
-    debugPrintln("[NET] audio_end send failed");
-    websocket.close();
-    return;
-  }
-  debugPrintf("[NET] uploaded PCM session=%s bytes=%lu\n", session_id.c_str(),
-                static_cast<unsigned long>(recording_bytes));
-
-  resetPlaybackWav();
-  const uint32_t response_deadline = millis() + TOPPET_HOST_RESPONSE_TIMEOUT_MS;
-  while (static_cast<int32_t>(millis() - response_deadline) < 0) {
-    if (!serviceResponseAnimation()) {
-      debugPrintln("[PET] response animation failed");
-      break;
-    }
-    size_t response_length = 0;
-    uint8_t opcode = 0;
-    if (!websocket.readFrame(
-            network_response_buffer, NETWORK_RESPONSE_BUFFER_BYTES,
-            response_length, opcode,
-            HOST_FRAME_POLL_MS)) {
-      if (!websocket.connected()) {
-        break;
-      }
-      continue;
-    }
-    if (opcode == 0x1) {
-      network_response_buffer[
-          response_length < NETWORK_RESPONSE_BUFFER_BYTES
-                          ? response_length
-                          : NETWORK_RESPONSE_BUFFER_BYTES - 1] = '\0';
-      debugPrintf("[NET] host: %s\n", network_response_buffer);
-      const char *emotion_marker = strstr(
-          reinterpret_cast<char *>(network_response_buffer), "\"emotion\":\"");
-      if (emotion_marker != nullptr) {
-        emotion_marker += strlen("\"emotion\":\"");
-        char emotion[24] = {};
-        size_t emotion_length = 0;
-        while (emotion_marker[emotion_length] != '\0' &&
-               emotion_marker[emotion_length] != '"' &&
-               emotion_length + 1 < sizeof(emotion)) {
-          emotion[emotion_length] = emotion_marker[emotion_length];
-          ++emotion_length;
-        }
-        setHostEmotion(emotion);
-      }
-      if (strstr(reinterpret_cast<char *>(network_response_buffer),
-                 "\"type\":\"subtitle\"")) {
-        if (applyHostSubtitle(
-                reinterpret_cast<char *>(network_response_buffer))) {
-          debugPrintln("[PET] dynamic subtitle applied");
-        } else {
-          debugPrintln("[PET] dynamic subtitle decode failed");
-        }
-      }
-      if (strstr(reinterpret_cast<char *>(network_response_buffer),
-                 "\"type\":\"audio_start\"")) {
-        i2s.setTimeout(AUDIO_PLAYBACK_IO_TIMEOUT_MS);
-        playback_active = true;
-        if (es8311_device != nullptr) {
-          es8311_voice_mute(es8311_device, false);
-        }
-        resetPlaybackWav();
-      }
-      if (strstr(reinterpret_cast<char *>(network_response_buffer),
-                 "\"type\":\"audio_end\"")) {
-        finishPlaybackAudio();
-        setButtonTestState(ButtonTestState::IDLE);
-        break;
-      }
-    } else if (opcode == 0x2) {
-      processPlaybackAudio(network_response_buffer, response_length);
-    } else if (opcode == 0x8) {
-      break;
-    }
-  }
-  if (playback_active) {
-    finishPlaybackAudio();
-  }
-  websocket.close();
 }
 
 void enqueueUiCommand(
@@ -2545,65 +2296,6 @@ bool initializeAudioInput() {
   debugPrintf("[AUDIO] ES7210 ready addr=0x%02X rate=%lu bits=16\n",
                 ES7210_I2C_ADDRESS, static_cast<unsigned long>(AUDIO_SAMPLE_RATE));
   return true;
-}
-
-void serviceRecording() {
-  if (!audio_ready || button_test_state != ButtonTestState::LISTENING) {
-    return;
-  }
-
-  // Rendering a 480x480 frame can take longer than one DMA buffer period.
-  // Drain all samples already queued by I2S so the DMA ring does not overflow
-  // while the display animation is running.
-  // Read one stereo DMA-sized block per service call. Returning to loop()
-  // after every block keeps GPIO18 responsive while the user is holding it.
-  const size_t bytes_read = i2s.readBytes(
-      reinterpret_cast<char *>(audio_read_buffer), sizeof(audio_read_buffer));
-  if (bytes_read == 0) {
-    return;
-  }
-
-  const size_t stereo_sample_count = bytes_read / (sizeof(int16_t) * 2);
-  const uint32_t remaining_samples =
-      (AUDIO_MAX_RECORDING_BYTES - recording_bytes) / sizeof(int16_t);
-  const size_t samples_to_copy = stereo_sample_count < remaining_samples
-                                     ? stereo_sample_count
-                                     : remaining_samples;
-  int16_t *mono_destination = recording_buffer + recording_bytes / sizeof(int16_t);
-  for (size_t index = 0; index < samples_to_copy; ++index) {
-    mono_destination[index] = audio_read_buffer[index * 2];
-  }
-  recording_bytes += samples_to_copy * sizeof(int16_t);
-  if (samples_to_copy < stereo_sample_count) {
-    debugPrintln("[AUDIO] recording limit reached (5s)");
-    setButtonTestState(ButtonTestState::THINKING);
-  }
-}
-
-void finishRecording() {
-  if (recording_bytes == 0) {
-    debugPrintln("[AUDIO] recording empty");
-    return;
-  }
-
-  int16_t minimum = 32767;
-  int16_t maximum = -32768;
-  uint64_t sum_squares = 0;
-  const uint32_t sample_count = recording_bytes / sizeof(int16_t);
-  for (uint32_t index = 0; index < sample_count; ++index) {
-    const int32_t sample = recording_buffer[index];
-    if (sample < minimum) minimum = static_cast<int16_t>(sample);
-    if (sample > maximum) maximum = static_cast<int16_t>(sample);
-    sum_squares += static_cast<uint64_t>(sample * sample);
-  }
-  const uint32_t mean_square = sample_count == 0
-                                   ? 0
-                                   : static_cast<uint32_t>(sum_squares / sample_count);
-  debugPrintf("[AUDIO] recording bytes=%lu ms=%lu min=%d max=%d rms=%lu\n",
-                static_cast<unsigned long>(recording_bytes),
-                static_cast<unsigned long>(sample_count * 1000UL / AUDIO_SAMPLE_RATE),
-                minimum, maximum,
-                static_cast<unsigned long>(sqrtf(static_cast<float>(mean_square))));
 }
 
 bool readExact(File &file, void *destination, size_t size) {
