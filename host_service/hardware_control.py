@@ -94,8 +94,10 @@ class Action:
 
 
 class HardwareControl:
-    def __init__(self, tts_engine, *, token=None, token_file=None, handshake_timeout=3.0, playback_timeout=90.0):
+    def __init__(self, tts_engine, *, token=None, token_file=None, handshake_timeout=3.0, playback_timeout=90.0,
+                 latency=None):
         self.tts = tts_engine
+        self.latency = latency
         self._token = token
         self._token_file = token_file
         self.handshake_timeout = handshake_timeout
@@ -231,6 +233,9 @@ class HardwareControl:
                 raise HTTPException(429, "too many hardware actions")
         action = Action(action_id, body.request_id, body.device_id, text, body.emotion, link,
                         input_session_id=body.input_session_id)
+        if self.latency is not None and action.input_session_id:
+            self.latency.record("bridge_reply_received", session_id=action.input_session_id,
+                                device_id=action.device_id)
         self.actions[action_id] = action
         link.action_id = action_id
         action.task = asyncio.create_task(self._run(action))
@@ -337,6 +342,12 @@ class HardwareControl:
                 # Caption pages use real PCM length, without extra TTS requests.
                 pcm = await asyncio.wait_for(asyncio.to_thread(synthesize, buffered=True), timeout=90)
                 action.mark('synthesis_complete')
+                if self.latency is not None:
+                    self.latency.record(
+                        "reply_pcm_ready", session_id=action.input_session_id, device_id=action.device_id,
+                        duration_ms=action.timings_ms["synthesis_complete"] - action.timings_ms["synthesis_started"],
+                        buffer_bytes=len(pcm),
+                    )
                 check()
                 await asyncio.to_thread(save_pcm, "tts-device", action.action_id, pcm,
                                         input_session_id=action.input_session_id, text=action.text,

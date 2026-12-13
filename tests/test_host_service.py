@@ -4,6 +4,7 @@ from host_service.subtitle import (
     MASK_BYTES,
     build_response_ui_event,
     build_subtitle_event,
+    encode_rgb565_runs,
     encode_zero_literal_rle,
     render_speech_bubble_rgb565,
     render_subtitle_mask,
@@ -11,6 +12,18 @@ from host_service.subtitle import (
 
 
 class SubtitleTests(unittest.TestCase):
+    def test_solid_bubble_splits_runs_at_uint16_limit(self):
+        import struct
+
+        pixel = struct.pack("<H", 0xF800)
+        self.assertEqual(
+            encode_rgb565_runs(pixel * (480 * 140)),
+            struct.pack("<HHHH", 65535, 0xF800, 1665, 0xF800),
+        )
+        self.assertEqual(encode_rgb565_runs(b""), b"")
+        with self.assertRaises(ValueError):
+            encode_rgb565_runs(b"x")
+
     def test_hardware_subtitle_mask_round_trips_through_rle(self):
         import base64
 

@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from audio.pcm import AudioChunk
+from host_service.latency import LatencyTracker
 from host_service.hardware_control import HardwareControl, DeviceLink, SpeakRequest
 
 
@@ -14,7 +15,7 @@ def test_compensates_codec_boost_without_changing_audio_length(monkeypatch):
         def synthesize_stream(self, *args, **kwargs):
             yield AudioChunk(source, 16000, 1, 16, 0, True)
     async def run():
-        control = HardwareControl(TTS(), token='test')
+        control = HardwareControl(TTS(), token='test', latency=LatencyTracker())
         output = bytearray()
         async def event(message):
             if message['type'] == 'tts_stop':
@@ -26,6 +27,10 @@ def test_compensates_codec_boost_without_changing_audio_length(monkeypatch):
         control.attach(link)
         accepted = control.speak(SpeakRequest(device_id='pet', input_session_id='input', text='你好',request_id='gain-test'))
         await control.actions[accepted['action_id']].task
+        marks = control.latency.records()
+        assert [m["node"] for m in marks] == ["bridge_reply_received", "reply_pcm_ready"]
+        assert all(m["session_id"] == "input" for m in marks)
+        assert marks[-1]["buffer_bytes"] == len(source)
         assert len(output) == len(source)
         samples = np.frombuffer(output, dtype='<i2')
         assert np.all(np.abs(samples) <= 7115)

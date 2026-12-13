@@ -32,7 +32,8 @@ def _new_session_id() -> str:
 
 def create_app(pipeline: BridgePipeline | None = None) -> FastAPI:
     service = pipeline or BridgePipeline.from_bridge_config()
-    hardware = HardwareControl(service.tts_engine, token_file=service.channel_config.get("hostTokenFile"))
+    hardware = HardwareControl(service.tts_engine, token_file=service.channel_config.get("hostTokenFile"),
+                               latency=service.latency)
     voice_service = None
     if isinstance(service.tts_engine, QwenTTSEngine):
         profile = service.character_manager.get_profile(service.character_id)

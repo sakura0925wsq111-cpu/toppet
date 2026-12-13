@@ -94,7 +94,8 @@ Invoke-RestMethod http://127.0.0.1:8765/api/v2/latency
 ```
 
 主机启动时建立 QQ Bridge 的 HTTP 客户端，各轮共享连接池，并按轮读取网关凭据。
-`bridge_accepted.duration_ms` 记录从识别完成到收到桥接受理结果的时间，包含向设备发送转写事件、读取凭据和本地请求往返。模型生成与语音合成另计。
+`bridge_accepted.duration_ms` 记录从识别完成到收到桥接受理结果的时间，包含向设备发送转写事件、读取凭据和本地请求往返。同一会话下，`bridge_accepted` 到 `bridge_reply_received` 的时间差包含模型回复和工具调用。
+`reply_pcm_ready.duration_ms` 记录本轮开始合成到完整设备音频就绪的耗时。
 
 设备通过串口输出同格式的 `[LATENCY]` 行，包括按键按下/松开、首/末麦克风帧、首个
 TTS 帧、首个 I2S 写入、欠载和播放完成。两端均不使用墙上时钟计算单机阶段耗时。

@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import base64
-import struct
 from functools import lru_cache
 from pathlib import Path
 
+import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 
@@ -140,11 +140,6 @@ def build_subtitle_event(text: str) -> dict[str, object]:
     }
 
 
-def _rgb565(color: tuple[int, int, int]) -> int:
-    red, green, blue = color
-    return ((red & 0xF8) << 8) | ((green & 0xFC) << 3) | (blue >> 3)
-
-
 def render_speech_bubble_rgb565(text: str) -> bytes:
     """Render the final board-ready 480x140 RGB565 speech-bubble region."""
     text_mask = Image.frombytes(
@@ -192,26 +187,29 @@ def render_speech_bubble_rgb565(text: str) -> bytes:
             fill=COLOR_WHITE,
         )
         image.paste(Image.new("RGB", image.size, COLOR_BLACK), (0, 0), text_mask)
-    pixels = bytearray()
-    for color in image.getdata():
-        pixels.extend(struct.pack("<H", _rgb565(color)))
-    return bytes(pixels)
+    red, green, blue = np.asarray(image, dtype=np.uint16).transpose(2, 0, 1)
+    pixels = ((red & 0xF8) << 8) | ((green & 0xFC) << 3) | (blue >> 3)
+    return pixels.astype("<u2", copy=False).tobytes()
 
 
 def encode_rgb565_runs(payload: bytes) -> bytes:
     if len(payload) % 2:
         raise ValueError("RGB565 payload ends on a partial pixel")
-    colors = memoryview(payload).cast("H")
-    encoded = bytearray()
-    offset = 0
-    while offset < len(colors):
-        color = int(colors[offset])
-        end = offset + 1
-        while end < len(colors) and colors[end] == color and end - offset < 0xFFFF:
-            end += 1
-        encoded.extend(struct.pack("<HH", end - offset, color))
-        offset = end
-    return bytes(encoded)
+    colors = np.frombuffer(payload, dtype="<u2")
+    if not colors.size:
+        return b""
+    starts = np.r_[0, np.flatnonzero(colors[1:] != colors[:-1]) + 1]
+    lengths = np.diff(starts, append=colors.size)
+    # A solid 480 x 140 bubble exceeds a single uint16 run.
+    if lengths.max() > 65535:
+        extra = [np.arange(start + 65535, start + length, 65535)
+                 for start, length in zip(starts, lengths) if length > 65535]
+        starts = np.sort(np.concatenate([starts, *extra]))
+        lengths = np.diff(starts, append=colors.size)
+    runs = np.empty((len(starts), 2), dtype="<u2")
+    runs[:, 0] = lengths
+    runs[:, 1] = colors[starts]
+    return runs.tobytes()
 
 
 def build_response_ui_event(text: str, emotion: str, sequence: int) -> dict[str, object]:
