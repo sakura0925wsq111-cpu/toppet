@@ -20,7 +20,7 @@ $listener = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction Sil
 if ($null -ne $listener) {
     try {
         $health = Invoke-RestMethod "http://127.0.0.1:$Port/health" -TimeoutSec 2
-        if ($health.status -eq "ready" -and $health.service -eq "toppet-host") {
+        if ($health.status -eq "ready" -and $health.service -eq "toppet-host" -and $health.chat_backend -eq "petbrain") {
             Write-Output "TopPet host service is already running on port $Port (PID $($listener.OwningProcess))."
             exit 0
         }
@@ -34,6 +34,7 @@ if ($null -ne $listener) {
     --host $HostAddress `
     --port $Port `
     --character $Character `
+    --chat-backend petbrain `
     --asr-model $AsrModel `
     --asr-device $AsrDevice `
     --asr-compute-type $AsrComputeType

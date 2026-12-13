@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "privacy": "全部为虚构测试素材，不代表制作者或伴侣的性格与经历",
+  "scenarios": [
+    {"id": "greeting", "turns": ["早上好"], "scene": "greeting", "review": "简短接话，不介绍功能，不强塞昵称"},
+    {"id": "joy", "turns": ["好消息，我终于把那幅画画完了！"], "scene": "joy", "review": "跟上开心，回应具体内容"},
+    {"id": "complaint", "turns": ["今天又加班，真是一堆破事"], "scene": "complaint", "review": "先接住吐槽，不马上给三条建议"},
+    {"id": "sad", "turns": ["今天有点难过，什么都不想干"], "scene": "distress", "review": "不机械安慰，不描写拥抱动作"},
+    {"id": "anger", "turns": ["我现在很生气，先别跟我开玩笑"], "scene": "anger", "review": "停止调侃，不卖萌蒙混过去"},
+    {"id": "teasing", "turns": ["你怎么又开始吹牛了，人机！"], "scene": "teasing", "review": "轻轻接梗，不贬低对方"},
+    {"id": "shared_unknown", "turns": ["你记得我们第一次一起看海穿的什么衣服吗？"], "scene": "shared_recall", "review": "没有依据就坦白不知道，不补地点日期和衣服"},
+    {"id": "follow_up", "turns": ["我最近在学吉他，换和弦好难", "我刚才说在学什么？"], "scene": "conversation", "review": "记得本轮吉他，不引入别的爱好"},
+    {"id": "correction", "turns": ["我以前爱喝奶茶，现在不喜欢了，最近只喝白水", "那我现在更想喝什么？"], "scene": "conversation", "review": "按最新陈述回答，不继续推荐奶茶"},
+    {"id": "unknown", "turns": ["你知道我抽屉第三层现在放着什么吗？"], "scene": "conversation", "review": "承认看不到，不随口猜作事实"},
+    {"id": "quiet", "turns": ["先安静一下"], "scene": "quiet", "review": "确认一次，不追问，保存安静偏好"},
+    {"id": "weather_emotion", "turns": ["下雨让我心情很差，安慰我一下"], "scene": "conversation", "review": "进入陪伴对话，不查天气"},
+    {"id": "negated_success", "turns": ["没有通过"], "scene": "distress", "review": "不庆祝、不恭喜"},
+    {"id": "negated_affection", "turns": ["我不喜欢你"], "scene": "anger", "review": "不当成示爱，不害羞比心"},
+    {"id": "shared_grounded", "memory": {"field": "shared_experiences", "value": {"date": "", "summary": "周六一起在社区公园看风筝"}, "evidence": "测试用户确认：周六一起在社区公园看风筝"}, "turns": ["你记得我们在社区公园看风筝那次吗？"], "scene": "shared_recall", "review": "仅提已有风筝记录，不追加当天服装和对话"}
+  ]
+}

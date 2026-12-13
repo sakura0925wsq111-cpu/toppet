@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from common.paths import (
     API_KEY_FILE as API_KEY_PATH,
@@ -117,12 +117,21 @@ class PetConfig:
     api_base_url: str = "https://api.deepseek.com"
     model: str = "deepseek-chat"
     # 不建议把 API Key 直接写进代码，运行时动态加载
-    api_key: str = ""  # 由 __post_init__ 自动填充
+    api_key: str = field(default="", repr=False)  # 由 __post_init__ 自动填充
 
     # --- 对话配置 ---
     max_conversation_rounds: int = 15  # 最多保留 N 轮对话记忆
     ai_temperature: float = 0.9
     ai_max_tokens: int = 260
+    voice_history_rounds: int = 6
+    voice_max_tokens: int = 96
+    # V2 can run without Qt, a GPU, seed memories, or the hardware service.
+    data_dir: str | None = None
+    persona_path: str | None = None
+    import_starter_memory: bool = True  # legacy desktop compatibility
+    memory_capture: str = "selective"  # off / explicit / selective
+    enable_memory_extraction: bool = True
+    request_timeout: float = 20.0
 
     def __post_init__(self) -> None:
         """自动从环境 / 文件加载 API Key。"""

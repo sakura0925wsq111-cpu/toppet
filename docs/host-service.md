@@ -1,16 +1,18 @@
 # TopPet 主机服务
 
-主机服务把电脑端的 Faster Whisper、`PetBrain`、长期记忆和角色 TTS 暴露给 ESP32。服务不启动桌面窗口，也不在设备端保存 API Key、聊天记录或永久录音。
+主机服务为 ESP32 提供语音识别、对话、角色语音、字幕和会话控制。PetBrain 模式在本地编排对话与 SQLite 记忆；QQ Bridge 模式将对话交给桥接，由桥接管理绑定用户、人格和上下文。
 
 ## 启动
 
-在项目根目录运行：
+在项目根目录启动 PetBrain 主机：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File host_service\start.ps1
 ```
 
-启动后先检查：
+已配置 QQ Bridge 和 DSH 时，可改用仓库根目录的 `start-companion.ps1`。它默认使用 QQ Bridge 和 Qwen。详见 [QQ Bridge 接入](qq-bridge-hardware-chat.md)。
+
+启动后检查 `chat_backend` 和相关就绪状态：
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8765/health
@@ -30,7 +32,7 @@ powershell -ExecutionPolicy Bypass -File host_service\start.ps1
 
 默认最多等待 180 秒，可以通过 `TOPPET_VOXCPM_STARTUP_TIMEOUT` 调整。
 
-主机启动时会常驻并预热 CPU int8 的 faster-whisper base 模型；个人角色的 TTS 按角色配置优先调用 VoxCPM2，当前开发配置保留 EdgeTTS 兼容回退。
+启动脚本的 PetBrain 模式默认使用 CPU int8 的 Whisper base。QQ Bridge 默认使用独立进程中的 Whisper small。当前 personal 角色默认使用 Qwen fast；使用 `start-qwen.ps1 -ChatBackend petbrain -VoiceBackend voxcpm` 可选择 VoxCPM2。EdgeTTS 仍用于对应角色。
 
 ## HTTP 单次接口
 
@@ -95,26 +97,31 @@ WebSocket 保证元数据和二进制帧的顺序。主机检查 `session_id`、
 {"type":"listen_stop","session_id":"同一 ID"}
 ```
 
-主机不等待完整 LLM 回复或完整 TTS。典型下行顺序为：
+PetBrain 模式按文字分句合成，连续 PCM 达到配置窗口或收到结束标记后下发。默认 fast Qwen 首个和后续窗口均为 20480 字节（640 ms 音频），其他默认窗口为 40960 和 25600 字节。以下示例中文字边界与播放窗口可以交错：
 
 ```text
 stt_final
 emotion
 tts_start
 tts_sentence_start(sequence)
-subtitle
+response_ui(sequence)
+tts_sentence_ready(sequence, bytes, unit="pcm_window", stream_offset)
 tts_audio(sequence, bytes) → 紧随一个裸 PCM 二进制帧（可重复多次）
 tts_sentence_end(start_sequence, end_sequence)
-...后续句子...
+...后续文字边界和PCM播放单元...
 reply
 tts_stop
 ```
 
-`tts_audio` 的 PCM 固定为 16kHz、16bit、单声道，没有 WAV 头。设备在收到首批 PCM
-后预缓冲 120ms 即开始播放，不能等待整句。`tts_sentence_start.sequence` 是该句首个
-音频块的全会话序号；设备用它在播放游标真正进入该句时切换字幕，避免提前显示未来
-句子。`subtitle` 仍是主机生成的 480×140 一位蒙版，经 zero/literal RLE 和 Base64
-压缩；角色区继续按 420×340 局部刷新。
+`tts_audio` 的 PCM 固定为16kHz、16bit、单声道，没有WAV头；块长以`bytes`为准，不要求每个下行块都是640字节。上行`mic_frame`仍固定20ms/640字节。新窗口路径的二进制包不超过4096字节，序号在整个会话中连续递增。
+
+`tts_sentence_ready` 这个历史名称表示“下一段PCM播放范围已经准备好”：`bytes`必须等于随后实际发送的连续PCM长度。最终尾段按实际长度发送。一个单元可跨文字分句，一段文字也可对应多个单元。`unit`和`stream_offset`是可忽略的附加描述，消息类型和必需字段未变，固件按 `stream_written + bytes` 确定当前范围的结束位置。
+
+文字边界仍由`tts_sentence_start/end`独立表示；`tts_sentence_start.sequence`与`response_ui.sequence`对应这段文字的真实首个音频包。固件仍按现有播放游标和提前四包规则应用字幕；真实视觉同步时间未验收，不能把“四包”一概写成80ms。主路径使用 480×140 RGB565 气泡，旧 `subtitle` 一位蒙版仍可兼容。
+
+首单元表示音频长度，不是固定墙钟等待。固件根据已声明范围是否收齐来启动/续播，还包含UI同步等设备步骤；本轮未核对设备实际已烧录版本或测扬声器首声。可用`HostPipeline(..., playback_window_bytes=None)`回退整句调度；旧`safe_tts_prefix_bytes`仍仅供不发设备就绪记录的PCM sink实验。PetBrain 路径的历史数据见[主机延迟改造报告](v2/08-host-latency.md)。
+
+QQ Bridge 的回复由硬件通道下发。主机先合成并缓冲整段音频，再根据实际 PCM 长度发送字幕页。设备回传完整播放状态后，桥接才把该回复纳入共享对话。详见 [QQ Bridge 回复、字幕与取消](qq-bridge-hardware-chat.md#回复字幕与取消)。
 
 所有会话事件都带 `session_id`。设备和主机均只接收当前会话的字幕、表情和音频，
 因此断线残留或被打断会话的迟到帧不会进入新会话。打断消息为：

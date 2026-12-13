@@ -1,0 +1,56 @@
+千问克隆音色接入（2026-10-28）
+
+本文件记录 2026-10-28 的 Qwen 接入与性能试验。启动使用当前检出的 start-qwen.ps1；QQ Bridge 的后续集成见 docs/qq-bridge-hardware-chat.md。
+personal 角色默认使用 Qwen3-TTS 0.6B、faster-qwen3-tts CUDA Graphs 流式推理和 user-20261028 音色。shinchan 的 Edge 配置不变。
+模型和私人参考音色继续保存在 D:\Qwen3TTS，没有复制进 Git 源码。
+
+启动实体设备使用的主机服务：
+powershell -ExecutionPolicy Bypass -File start-qwen.ps1
+
+启动电脑桌宠：
+powershell -ExecutionPolicy Bypass -File start-qwen.ps1 -Mode desktop
+
+切换回旧后端（先退出当前主机或桌宠，再运行）：
+powershell -ExecutionPolicy Bypass -File start-qwen.ps1 -ChatBackend petbrain -VoiceBackend voxcpm
+
+使用同一个千问音色的原版整句推理（同样先退出当前服务）：
+powershell -ExecutionPolicy Bypass -File start-qwen.ps1 -ChatBackend petbrain -QwenRuntime baseline
+
+端口与行为：
+- TopPet：0.0.0.0:8765；千问 companion：127.0.0.1:9891。
+- 桌宠和主机服务会自动拉起千问；已存在且服务标识和音色匹配时直接复用。
+- 仅关闭当前进程自己启动的模型服务。复用的服务不会被另一个客户端退出时停止。
+- 千问输出 24 kHz 单声道 PCM，适配器连续重采样为设备的 16 kHz / 16-bit / mono。
+- 默认 fast 运行时的 /tts/stream 按每 8 个 codec 帧输出 PCM，边生成边传输。baseline 仍为整句生成。
+- fast 已修复突变失真：每次声学解码都保留参考及完整生成上下文，直接调用 codec decoder，再只发送新增采样；不再切换到 25 帧短窗口，也绕过 codec 包装层的 300 帧重分块。
+- fast 使用已支持的 640ms 播放窗口；baseline 保持原来的 1.28 秒首窗口和 800ms 后续窗口。
+- 保留 TopPet V2 分句、播放窗口、字幕和会话取消协议。取消立即停止转发旧音频。
+- fast 的取消通过请求 ID 生效，在下一个 codec 块边界结束计算；baseline 当前整句仍可能算完，但输出会被丢弃。
+- 当前修复版同句测试：旧版 6.24 秒语音耗时 20.12 秒；修复版 6.56 秒语音耗时 5.14 秒。此前 3.7 秒属于有失真问题的旧流式解码版本，不能作为当前音质验收结果。
+- 修复版实际 HTTP 首块 0.56 秒；主机管线从 TTS 开始到 PCM 首包 0.87 秒。
+- 修复版取消测试：客户端约 27ms 返回；服务端约 0.27 秒停止当前请求，随后新请求成功。
+- 以上不含完整识别/大模型延迟，也不等同于实体设备首声或 Wi-Fi 长稳验收。
+- 完整前缀解码成本随单条请求长度增长：13.68 秒整段直合成此次耗时 19.89 秒，不满足持续实时。TopPet 主机仍按最多 14 字分句送 TTS；不能把短句成绩推广为所有长度的实时保证。
+
+本机资产：
+- 默认加速环境：D:\Qwen3TTS\.venv-fast\Scripts\python.exe
+- 原版环境：D:\Qwen3TTS\.venv\Scripts\python.exe
+- 模型：D:\Qwen3TTS\models\Qwen3-TTS-12Hz-0.6B-Base
+- 音色：D:\Qwen3TTS\voices\user-20261028\voice-prompt.pt
+- 参考文字和来源核对：同目录 reference.txt、voice.json
+- 加速源码：D:\Qwen3TTS\faster-qwen3-tts，commit b35fdc7d71eb3e4d19e63f4b4a330a1aef31d682，版本 0.5.4。
+- 加速依赖为独立的 qwen-tts-hf 0.1.1.post1 / Transformers 5.15.1 / PyTorch 2.6.0+cu124，原版环境未升级。
+
+运行与验证：
+- 主机日志：logs\qwen-host.stdout.log / qwen-host.stderr.log
+- 模型日志：logs\qwen_service.log
+- 自动化回归：D:\toppet\.venv\Scripts\python.exe -m pytest -q
+- 实际本地 ASR + 千问 + 主机播放管线：D:\toppet\.venv\Scripts\python.exe tools\smoke_qwen.py
+- 后者使用固定测试回复，不调用大模型，不写入真实对话记忆；输出 artifacts\qwen-integration-20261028\pipeline-smoke.wav 与 JSON。
+- 加速验收记录：artifacts\qwen-fast-trial-20261028\acceptance.json。
+- 当前失真修复验收：artifacts\qwen-distortion-fix-20261028\acceptance.json；214 项测试、23 项子测试通过。
+- 固定相同 codec 数据的声学解码对照：D:\Qwen3TTS\voices\user-20261028\distortion-diagnosis\diagnosis.json。长段相对完整解码的误差 RMS 从约 0.090 降至 0.0012；修复候选已由用户试听确认正常。
+- 新试听输出到 listening-fixed-20261028；旧 listening-20261028 保留为问题复现证据。
+- 逐句测速、自动转写及声纹对照：D:\Qwen3TTS\voices\user-20261028\fast-trial。
+
+本次没有修改或烧录固件。真实按键、Wi-Fi 收发和扬声器听感需要连接实体设备后确认。

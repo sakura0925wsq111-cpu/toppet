@@ -8,10 +8,10 @@
 
 ## 启动与职责
 
-本机入口为 `D:\toppet\start-companion.ps1`，它转发到活动 V2 工作树的同名脚本。完整启动脚本管理已安装 DSH 的本地后台、qq-bridge、TopPet 主机；通常无需进入 DSH 页面输入指令。切换旧 PetBrain 主机时首次运行可带 `-ReplaceLegacyHost`，只替换身份验证通过的旧主机，不结束其他程序。
+从当前 TopPet 检出目录运行 `start-companion.ps1`。脚本管理本机已安装的 DSH 后台、QQ Bridge 和当前检出的 TopPet 主机。默认路径沿用 D 盘部署。若此前启动了 PetBrain 主机，`-ReplaceLegacyHost` 会在核对端口和进程身份后替换它。
 
 ```powershell
-& D:\toppet\start-companion.ps1
+powershell -ExecutionPolicy Bypass -File start-companion.ps1
 ```
 
 该入口默认选择 `qq-bridge`。`BridgePipeline` 不创建 PetBrain、聊天客户端或独立记忆；识别后的文字只提交桥接，失败时不回退到另一套模型。现有 ASR、Qwen、连续 PCM、重采样、播放窗口和设备本地打断继续复用。

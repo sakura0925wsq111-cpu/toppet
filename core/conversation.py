@@ -51,7 +51,14 @@ class ConversationHistory:
 
     def to_list(self) -> list[dict[str, str]]:
         """返回消息列表的副本（不暴露内部引用）。"""
-        return list(self._messages)
+        return [dict(message) for message in self._messages]
+
+    def append_turn(self, user_text: str, assistant_text: str) -> None:
+        self._messages.extend((
+            {"role": "user", "content": user_text},
+            {"role": "assistant", "content": assistant_text},
+        ))
+        self._trim()
 
     def clear(self) -> None:
         """清空所有对话记忆。"""
@@ -72,5 +79,8 @@ class ConversationHistory:
         保留最新的消息，丢弃最早的。
         """
         max_messages = self.max_rounds * 2
+        if max_messages <= 0:
+            self._messages.clear()
+            return
         if len(self._messages) > max_messages:
             self._messages = self._messages[-max_messages:]
