@@ -68,6 +68,10 @@ powershell -ExecutionPolicy Bypass -File start-companion.ps1
 - 自定义分区：2MB 应用程序 + 约 14MB LittleFS 表情资源
 - USB CDC On Boot
 
+## 固件复核状态
+
+2026-12-13 移除了没有调用方的整段录音、旧上传和 WAV 播放函数。清理后的 ESP32-S3 应用已成功编译。当天的端到端真机复核使用设备已有的固件和清理后的主机，清理版应用仍待烧录和上板复核。
+
 ## 按键反馈与 USB 日志
 
 2026-10-24 修复版 `input-fix-20261024a` 将调试输出设置为零等待：USB

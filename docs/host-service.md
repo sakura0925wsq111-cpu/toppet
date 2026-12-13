@@ -11,7 +11,7 @@ powershell -ExecutionPolicy Bypass -File start-companion.ps1
 Invoke-RestMethod http://127.0.0.1:8765/health
 ```
 
-检查健康接口的 `chat_backend=qq-bridge`。服务依赖和设备绑定见 [QQ Bridge 接入](qq-bridge-hardware-chat.md)。已移除的功能见 [历史功能记录](legacy-features.md)。
+检查主机健康接口的 `chat_backend=qq-bridge` 和 `tts_delivery_mode=buffered`。Qwen 默认使用 fast，服务就绪后 `http://127.0.0.1:9891/health` 会返回 `inference_backend=fast` 与 `decoder_mode=full-context-prefix`。服务依赖和设备绑定见 [QQ Bridge 接入](qq-bridge-hardware-chat.md)。已移除的功能见 [历史功能记录](legacy-features.md)。
 
 ## WebSocket v2 流式协议
 

@@ -25,7 +25,7 @@ qq-bridge 负责用户身份、角色、记忆、上下文、DSH 会话和工具
 - DSH 数据：`D:\dafeiyu\dsh-home`。
 - 缓存、临时目录、后台日志：`D:\dafeiyu\runtime-data`。
 - 桥接配置与历史：`D:\dafeiyu\qq-bridge\state` 和被 Git 忽略的本机配置。
-- 本轮验证产物：V2 工作树的 `artifacts/`；不提交聊天、音频、令牌或模型凭据。
+- 联调产物存放在本机的 `artifacts/`。公开仓库保留验证口径、汇总结果和可复现命令。
 
 原 C 盘 DSH 数据保留未改；迁移后的后台通过安装自带的 DSH 引擎和已有配置运行 `companion` 服务配置，不打开浏览器，不创建 standard 演示会话。Python、HF、Torch、CUDA 和 Node 的任务缓存路径也指向 D 盘。
 
@@ -43,12 +43,20 @@ qq-bridge 负责用户身份、角色、记忆、上下文、DSH 会话和工具
 
 当前板卡固件的 ES8311 音量 85 对应额外 +12.5 dB 数字增益，主机启动入口默认通过 `TOPPET_SPEAKER_GAIN_DB=-12.5` 抵消，避免干净 PCM 在设备侧过载。用户确认补偿后更清楚、音量合适。以后若固件 DAC 已调整为 0 dB，应将主机补偿显式设为 `0`。详见 [晚间语音修复记录](audio-validation-2026-10-29.md)。
 
+## 2026-12-13 硬件复核
+
+- 在已有板载固件上复核清理后的主机。物理按键、录音、Whisper 转写、QQ Bridge 与 DSH 回复、Qwen 合成、设备起播与完整播放回报均跑通。
+- 本机曾用 Qwen baseline 临时联调，随后恢复独立的 Qwen fast 环境。相同合成文本、音色、随机种子和 5.68 秒音频，baseline 合成耗时 **18.48 秒**，fast 为 **2.65 秒**。这个对照只测本机合成。
+- fast 恢复后，6 次物理按键中 5 次完整播放，1 次回复工具报错。成功的 5 次从松键到设备首次写入 I2S 分别为 5.83、7.09、8.00、6.73、7.47 秒，中位数 7.09 秒。计时来自设备回报。
+- 本轮对话已进入硬件近期上下文，长期记忆工具调用为 0。正式对话继续使用已有的 `-12.5 dB` 设备播放补偿。独立固定测试音走本机硬件控制入口，其播放增益与正式对话可能不同。
+- 联调结束后，TopPet 主机、Whisper、Qwen、QQ Bridge、Companion DSH 和电脑联调热点已关闭。
+
 ## 验证边界与待办
 
 真实按键语音已进入 qq-bridge，注入绑定私聊背景，使用 `qq-hardware` 预设调用硬件工具，并由在机设备回报播放完成。后来字幕、短句和稳定播放修复完成了相关 Python 单元/模拟测试；新的现场听感、字幕切换和短句起音仍待复测。
 
 `accepted`、合成完成或发送完成不算用户已听到。`playback_confirmed=true` 是设备完整播放回报；人工听感、声学测量和屏幕观感是另外的验收层次。网络重连、取消和去重由单元/模拟测试覆盖，不能当作所有异常场景均已真机通过。
 
-原 QQ 网关当前离线，保存的私聊背景可用，实时 QQ 收发仍待网关上线复测。QQ 审计包括模式隔离、发送白名单、队列、等待、角色、记忆和协议回归；缺失的独立 voice-tool、ffmpeg 可选段或真实网关测试须明确区分跳过与通过。
+保存的私聊背景可用于硬件对话。实时 QQ 收发仍待单独复测。QQ 审计包括模式隔离、发送白名单、队列、等待、角色、记忆和协议回归；缺失的独立 voice-tool、ffmpeg 可选段或真实网关测试须明确区分跳过与通过。
 
 可运行：`tests/test_bridge_pipeline.py`、`tests/test_hardware_caption_pages.py`、`tests/test_hardware_control.py` 及既有设备/播放回归。qq-bridge 运行 `npm run test:hardware` 和 `npm run test:audit`。上游只读时，本功能的 qq-bridge 提交补丁随 `integrations/qq-bridge/` 备份；不携带本机配置、历史、凭据、声线素材或运行目录。

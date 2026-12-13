@@ -31,11 +31,13 @@ powershell -ExecutionPolicy Bypass -File start-companion.ps1
 Invoke-RestMethod http://127.0.0.1:8765/health
 ```
 
-主机健康接口应显示 `chat_backend=qq-bridge`。本机 Qwen 模型、音色和 Python 环境要求见 [接入说明](docs/qq-bridge-hardware-chat.md)，编译、烧录和配网见 [固件说明](firmware/README.md)。
+主机健康接口应显示 `chat_backend=qq-bridge`、`tts_delivery_mode=buffered`。Qwen 的 `http://127.0.0.1:9891/health` 应显示 `inference_backend=fast`。本机模型、音色和 Python 环境要求见 [接入说明](docs/qq-bridge-hardware-chat.md)，编译、烧录和配网见 [固件说明](firmware/README.md)。
 
 ## 验证
 
-历史真机已验证实体按键语音经大肥鱼回复，并由设备回报完整播放。启用共同人格后的 6 轮普通对话，从松键到设备首次写入 I2S 平均 7.16 秒。该时间来自设备回报。实时 QQ 收发、物理打断延迟和设备长稳仍需随当前部署复测。 [共享人格验证记录](docs/shared-persona.md) · [延迟优化记录](docs/latency-optimization-2026-10-29.md)
+2026-12-13，清理后的主机与原板载固件完成联调。恢复 Qwen fast 后，6 次物理按键测试中 5 次完整播放，1 次回复工具报错。成功轮次从松键到设备开始写入 I2S 为 **5.83–8.00 秒**，中位数 **7.09 秒**。项目的 107 项自动化测试通过，清理版 ESP32 固件编译通过。
+
+清理版固件仍待上板确认。实时 QQ 收发、物理打断延迟和设备长稳也待专项验收。 [硬件复核记录](docs/qq-bridge-hardware-chat.md#2026-12-13-硬件复核) · [共享人格历史验证](docs/shared-persona.md)
 
 ```powershell
 python -m pip install -r requirements.txt pytest
