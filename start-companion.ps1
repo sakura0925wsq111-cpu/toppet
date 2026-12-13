@@ -1,3 +1,5 @@
+param([switch]$ProgressiveReply)
+
 $ErrorActionPreference = 'Stop'
 $taskBridgeRoot = 'D:\dafeiyu\qq-bridge'
 $taskNode = 'D:\node js\node.exe'
@@ -55,11 +57,16 @@ if ($taskHostListener) {
     if ($taskHostHealth.chat_backend -ne 'qq-bridge') {
         throw 'Port 8765 belongs to a TopPet host outside the QQ Bridge workflow.'
     }
+    if ($ProgressiveReply -and $taskHostHealth.progressive_reply -ne $true) {
+        throw 'The running TopPet host must be restarted to enable progressive replies.'
+    }
 }
 if (-not $taskHostListener) {
     $taskShell = (Get-Process -Id $PID).Path
-    $taskHostProcess = Start-Process -FilePath $taskShell -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-        (Join-Path $PSScriptRoot 'start-qwen.ps1'), '-BridgeConfig', $taskConfigFile) `
+    $taskHostArguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+        (Join-Path $PSScriptRoot 'start-qwen.ps1'), '-BridgeConfig', $taskConfigFile)
+    if ($ProgressiveReply) { $taskHostArguments += '-ProgressiveReply' }
+    $taskHostProcess = Start-Process -FilePath $taskShell -ArgumentList $taskHostArguments `
         -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -RedirectStandardOutput (Join-Path $taskLogRoot 'host.stdout.log') `
         -RedirectStandardError (Join-Path $taskLogRoot 'host.stderr.log') -PassThru
 }

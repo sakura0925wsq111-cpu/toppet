@@ -36,7 +36,8 @@ def create_app(pipeline: BridgePipeline | None = None) -> FastAPI:
     voice_service = None
     if isinstance(service.tts_engine, QwenTTSEngine):
         profile = service.character_manager.get_profile(service.character_id)
-        voice_service = QwenServiceController(resolve_tts_config(profile))
+        voice_service = QwenServiceController(resolve_tts_config(profile),
+                                              require_progressive=hardware.progressive_reply)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -71,6 +72,7 @@ def create_app(pipeline: BridgePipeline | None = None) -> FastAPI:
             "tts": service.tts_name,
             "chat_backend": service.chat_backend,
             "speaker_gain_db": hardware.speaker_gain_db,
+            "progressive_reply": hardware.progressive_reply,
             "tts_delivery_mode": getattr(service.tts_engine, 'delivery_mode', None),
         }
 

@@ -15,7 +15,7 @@ from common.paths import LOGS_DIR, PROJECT_ROOT
 
 
 class QwenServiceController:
-    def __init__(self, config=None, *, max_wait=120.0):
+    def __init__(self, config=None, *, max_wait=120.0, require_progressive=False):
         config = config or {}
         self.root = Path(config.get('runtime_root', r'D:\Qwen3TTS'))
         self.voice_dir = Path(config.get('voice_dir', self.root/'voices'/'user-20261028'))
@@ -29,6 +29,7 @@ class QwenServiceController:
             raise ValueError('Qwen companion must use a localhost HTTP URL with an explicit port')
         self.port = parsed.port
         self.max_wait = max_wait
+        self.require_progressive = require_progressive
         self.process = None
         self._log = None
         self._owned = False
@@ -42,7 +43,8 @@ class QwenServiceController:
             return (r.status_code == 200 and d.get('status') == 'ready'
                     and d.get('service') == 'toppet-qwen-tts' and d.get('voice_id') == self.voice_id
                     and d.get('inference_backend', 'baseline') == self.runtime
-                    and (self.runtime != 'fast' or d.get('decoder_mode') == 'full-context-prefix'))
+                    and (self.runtime != 'fast' or d.get('decoder_mode') == 'full-context-prefix')
+                    and (not self.require_progressive or d.get('progressive_reply') is True))
         except (requests.RequestException, ValueError):
             return False
 
