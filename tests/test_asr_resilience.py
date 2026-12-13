@@ -65,3 +65,32 @@ def test_worker_timeout_is_bounded_and_owned_process_is_reaped():
         assert engine._process is None
     finally:
         engine.close()
+
+
+def test_auto_asr_falls_back_to_cpu_once_and_retries_same_pcm(monkeypatch, tmp_path):
+    for name in ("cublas64_12.dll", "cublasLt64_12.dll", "cudnn64_9.dll"):
+        (tmp_path / name).touch()
+    engine = IsolatedWhisperEngine(device="auto", cuda_library_dir=tmp_path)
+    attempted = []
+
+    def transcribe(pcm):
+        attempted.append((engine.device, engine.compute_type, pcm))
+        if engine.device == "cuda":
+            raise RuntimeError("CUDA unavailable")
+        return "你好"
+
+    monkeypatch.setattr(engine, "_transcribe", transcribe)
+    raw = bytes(640)
+    assert engine.transcribe_pcm(raw) == "你好"
+    assert engine.transcribe_pcm(raw) == "你好"
+    assert attempted == [
+        ("cuda", "int8_float32", raw),
+        ("cpu", "int8", raw),
+        ("cpu", "int8", raw),
+    ]
+
+
+def test_auto_asr_without_cuda_libraries_starts_on_cpu(tmp_path):
+    engine = IsolatedWhisperEngine(device="auto", cuda_library_dir=tmp_path)
+    assert engine.device == "cpu"
+    assert engine.compute_type == "int8"

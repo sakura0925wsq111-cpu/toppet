@@ -449,7 +449,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=int(os.getenv("TOPPET_PORT", "8765")))
     parser.add_argument("--character", default="personal")
     parser.add_argument("--asr-model", default=os.getenv("TOPPET_ASR_MODEL", "small"))
-    parser.add_argument("--asr-device", default="cpu")
+    parser.add_argument("--asr-device", choices=("auto", "cpu", "cuda"), default=os.getenv("TOPPET_ASR_DEVICE", "auto"))
     parser.add_argument("--asr-compute-type", default="int8")
     parser.add_argument("--bridge-config", default=os.getenv("TOPPET_BRIDGE_CONFIG"))
     args = parser.parse_args()

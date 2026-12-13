@@ -56,7 +56,7 @@ class BridgePipeline:
 
     @classmethod
     def from_bridge_config(cls, config_path=None, *, character_id="personal", asr_model="small",
-                           asr_device="cpu", asr_compute_type="int8"):
+                           asr_device="auto", asr_compute_type="int8"):
         path = Path(config_path or os.getenv("TOPPET_BRIDGE_CONFIG", r"D:\dafeiyu\qq-bridge\hardware.channel.local.json"))
         config = json.loads(path.read_text(encoding="utf-8-sig"))
         if not config.get("enabled") or not str(config.get("userQQ", "")).isdigit():
@@ -70,7 +70,12 @@ class BridgePipeline:
                             runtime=voice.get("qwen_runtime", "fast"),
                             delivery_mode="buffered",
                             timeout=float(voice.get("timeout_seconds", 180)))
-        asr = IsolatedWhisperEngine(model_size=asr_model, device=asr_device, compute_type=asr_compute_type)
+        cuda_library_dir = None
+        if os.name == "nt" and asr_device == "auto" and voice.get("qwen_runtime") == "fast":
+            runtime_root = Path(voice.get("runtime_root", r"D:\Qwen3TTS"))
+            cuda_library_dir = runtime_root / ".venv-fast" / "Lib" / "site-packages" / "torch" / "lib"
+        asr = IsolatedWhisperEngine(model_size=asr_model, device=asr_device, compute_type=asr_compute_type,
+                                    cuda_library_dir=cuda_library_dir)
         return cls(asr, tts, config, character_id=character_id, character_manager=manager)
 
     @property
