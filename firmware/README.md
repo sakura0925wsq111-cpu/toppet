@@ -53,6 +53,8 @@ powershell -ExecutionPolicy Bypass -File firmware\build_and_upload.ps1 -CompileO
 powershell -ExecutionPolicy Bypass -File start-companion.ps1
 ```
 
+每次按住按键最多录制 30 秒。松键即结束，持续按住到达上限也会结束上传，之后的讲话不会进入这一轮。USB 发送 `DIAG` 可查看 `max_record_ms=30000`。升级时请先更新主机服务，以免旧版识别进程拒绝超过 10 秒的录音。
+
 当前固件启动后保持 `toppet-host/v2` WebSocket 长连接。按住 GPIO18 时由
 `AudioCaptureTask` 持续上传 20ms（640 字节）的 16kHz/16bit/单声道 PCM；主机的
 流式裸 PCM 回复进入 PSRAM 中 256 KiB 的环形缓冲。设备按主机声明的 PCM 范围和首句 UI 状态安排起播。没有可用范围声明时，预缓冲阈值为 24 KiB（768 ms 音频）。`AudioPlaybackTask` 通过 ES8311/GPIO8 播放，GPIO46 控制功放。网络、采集、播放和 UI 分属独立职责，

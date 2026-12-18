@@ -41,7 +41,7 @@ constexpr size_t NETWORK_RESPONSE_BUFFER_BYTES = 32 * 1024;
 constexpr uint32_t RLE_BUFFER_BYTES = 1536;
 constexpr uint32_t BUTTON_DEBOUNCE_MS = 30;
 constexpr uint32_t AUDIO_SAMPLE_RATE = 16000;
-constexpr uint32_t AUDIO_MAX_RECORDING_MS = 10000;
+constexpr uint32_t AUDIO_MAX_RECORDING_MS = 30000;
 constexpr uint32_t AUDIO_RECORDING_IO_TIMEOUT_MS = 30;
 constexpr uint32_t AUDIO_PLAYBACK_IO_TIMEOUT_MS = 250;
 constexpr uint32_t HOST_FRAME_POLL_MS = 20;
@@ -1306,7 +1306,7 @@ void audioCaptureTask(void *parameter) {
       if (frame_samples == PCM_FRAME_SAMPLES) send_frame();
       if (samples_total >=
           AUDIO_SAMPLE_RATE * AUDIO_MAX_RECORDING_MS / 1000) {
-        debugPrintln("[AUDIO] recording limit reached (10s)");
+        debugPrintln("[AUDIO] recording limit reached (30s)");
         stop_capture();
         break;
       }
@@ -2066,8 +2066,8 @@ void printInputDiagnostics() {
               (unsigned long)presses, (unsigned long)releases,
               (unsigned long)rendered_p, (unsigned long)rendered_r,
               (unsigned long)max_p, (unsigned long)max_r);
-  debugPrintf("[DIAG] wifi_sleep=%u rssi=%ld\n",
-              static_cast<unsigned>(WiFi.getSleep()), static_cast<long>(WiFi.RSSI()));
+  debugPrintf("[DIAG] max_record_ms=%lu wifi_sleep=%u rssi=%ld\n",
+              static_cast<unsigned long>(AUDIO_MAX_RECORDING_MS), static_cast<unsigned>(WiFi.getSleep()), static_cast<long>(WiFi.RSSI()));
   debugPrintf("[DIAG] host=%u uplink_queue=%u offline_frames=%lu uplink_aborts=%lu log_drops=%lu\n",
               !!(xEventGroupGetBits(voice_events) & EVENT_HOST_CONNECTED),
               (unsigned)uxQueueMessagesWaiting(network_outbound_queue),

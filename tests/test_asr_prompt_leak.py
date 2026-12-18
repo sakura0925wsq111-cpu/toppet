@@ -78,3 +78,9 @@ class TestEmptyInput:
         instance = FasterWhisperEngine(model_size="base")
         instance._model = RecordingModel(text="")
         assert instance.transcribe_pcm(pcm()) == ""
+
+
+@pytest.mark.parametrize("seconds, budget", [(1, 32), (10, 160), (13, 384), (30, 384)])
+def test_transcription_budget_tracks_clip_duration(engine, seconds, budget):
+    engine.transcribe_pcm(pcm(seconds))
+    assert engine._model.calls[-1]["max_new_tokens"] == budget

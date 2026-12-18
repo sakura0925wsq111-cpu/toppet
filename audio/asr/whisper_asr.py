@@ -153,6 +153,8 @@ class FasterWhisperEngine(ASREngine):
             # Push-to-talk clips can end immediately after a short syllable.
             # Supply decoder context with silence, not an additional VAD gate.
             source = np.pad(source, (1280, 5120))
+        # Preserve existing short-clip decoding while allowing dense 30 s speech.
+        long_clip = isinstance(source, np.ndarray) and source.size > 10 * 16000
         segments, _info = self._model.transcribe(
             source,
             language=self._language if self._language != "auto" else None,
@@ -166,7 +168,7 @@ class FasterWhisperEngine(ASREngine):
             # matching byte-for-byte the output for pure noise with the same
             # prompt. Without the prompt the same input returns an empty string,
             # which surfaces as "没有听清语音" instead of invented text.
-            max_new_tokens=32 if short else 160,
+            max_new_tokens=32 if short else (384 if long_clip else 160),
             # GPIO18 already supplies an exact push-to-talk boundary. A
             # second VAD pass can erase quiet short Chinese syllables from the
             # board microphone and adds latency, so the hardware path decodes

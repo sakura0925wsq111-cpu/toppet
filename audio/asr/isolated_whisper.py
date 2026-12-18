@@ -15,6 +15,8 @@ from common.paths import PROJECT_ROOT
 
 
 logger = logging.getLogger(__name__)
+MAX_RECORDING_SECONDS = 30
+MAX_RECORDING_BYTES = MAX_RECORDING_SECONDS * 16000 * 2
 WORKER_ERRORS = (OSError, RuntimeError, ValueError, KeyError)
 
 
@@ -126,8 +128,8 @@ class IsolatedWhisperEngine:
     def transcribe_pcm(self, pcm: bytes, sample_rate=16000):
         if sample_rate != 16000 or not pcm or len(pcm) % 2:
             raise ValueError('ASR expects complete 16000 Hz signed 16-bit PCM')
-        if len(pcm) > 320000:
-            raise ValueError('ASR recording exceeds the 10 second device limit')
+        if len(pcm) > MAX_RECORDING_BYTES:
+            raise ValueError(f'ASR recording exceeds the {MAX_RECORDING_SECONDS} second device limit')
         try:
             return self._run(self._transcribe, pcm)
         except WORKER_ERRORS as exc:

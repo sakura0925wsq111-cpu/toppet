@@ -102,3 +102,22 @@ def test_legacy_voice_interfaces_are_removed(host):
         with pytest.raises(WebSocketDisconnect) as error:
             websocket.receive_json()
     assert error.value.code == 1002
+
+
+def test_long_turn_transport_and_overflow(host):
+    client, _ = host
+    with client.websocket_connect("/ws") as ws:
+        hello(ws)
+        for session in ("overflow", "long"):
+            ws.send_json({"type": "listen_start", "session_id": session})
+            assert ws.receive_json()["state"] == "LISTENING"
+            for seq in range(1501 if session == "overflow" else 1500):
+                ws.send_json({"type": "mic_frame", "session_id": session, "sequence": seq, "bytes": 640})
+                ws.send_bytes(bytes(640))
+            if session == "overflow":
+                assert ws.receive_json()["code"] == "RECORDING_TOO_LONG"
+                assert not client.app.state.hardware.status()["devices"][0]["busy"]
+                assert not client.app.state.pipeline._active_cancellations
+            else:
+                ws.send_json({"type": "listen_stop", "session_id": session})
+                assert ws.receive_json()["type"] == "stt_final"

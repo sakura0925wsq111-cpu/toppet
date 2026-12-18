@@ -48,3 +48,16 @@ def test_invalid_gain_is_rejected(monkeypatch, value):
     monkeypatch.setenv('TOPPET_SPEAKER_GAIN_DB', value)
     with pytest.raises(ValueError):
         HardwareControl(None)
+
+
+def test_quiet_lead_preserves_onset_internal_silence_and_tail():
+    from host_service.hardware_control import trim_quiet_lead
+    pause = bytes(320 * 30)
+    speech = np.array([-32768, 1200, 34, -1200], dtype='<i2').tobytes()
+    tail = speech + pause + speech + pause
+    assert trim_quiet_lead(pause + tail) == bytes(320 * 10) + tail
+    assert trim_quiet_lead(tail) == tail
+    assert trim_quiet_lead(pause) == pause
+    quiet_voice = np.full(160 * 15, 13, dtype='<i2').tobytes()
+    assert trim_quiet_lead(quiet_voice + tail) == quiet_voice + tail
+    assert trim_quiet_lead(bytes(320 * 42) + tail) == bytes(320 * 10) + tail

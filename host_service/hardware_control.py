@@ -24,6 +24,22 @@ from .playback_windows import PlaybackWindowWriter, MIN_WINDOW_BYTES
 from .subtitle import paginate_subtitle_text
 
 
+def trim_quiet_lead(pcm: bytes) -> bytes:
+    """Shorten only a sustained near-silent prefix of a complete 16 kHz reply."""
+    # Inspect at native level, before device gain. Keep 100 ms before the
+    # earliest non-quiet 10 ms block. Never touch pauses or the final syllable.
+    window = 160
+    count = min(len(pcm) // (2 * window), 43)
+    if count <= 10:
+        return pcm
+    blocks = np.frombuffer(pcm, dtype="<i2", count=count * window).astype(np.float32).reshape(-1, window)
+    active = np.flatnonzero((np.abs(blocks).max(axis=1) > 32) |
+                            ((blocks * blocks).mean(axis=1) > 12 ** 2))
+    if not active.size or active[0] <= 10:
+        return pcm
+    return pcm[(int(active[0]) - 10) * window * 2:]
+
+
 EMOTIONS = {"NEUTRAL", "HAPPY", "HEART", "SHY", "SAD", "ANGRY", "SURPRISED",
             "SLEEPY", "WORKING", "GREETING", "CELEBRATE", "READING", "EATING",
             "DRINKING", "COOL"}
@@ -308,17 +324,20 @@ class HardwareControl:
                     expected_sequence += 1
                     action.mark('first_tts_pcm')
                     seen = True
-                    output_pcm = chunk.pcm
-                    if action.input_session_id and self.speaker_gain_db:
-                        samples = np.frombuffer(output_pcm, dtype='<i2').astype(np.float64)
-                        output_pcm = np.rint(samples * 10 ** (self.speaker_gain_db / 20)).astype('<i2').tobytes()
                     if buffered:
-                        pcm.extend(output_pcm)
+                        pcm.extend(chunk.pcm)
                     else:
-                        asyncio.run_coroutine_threadsafe(writer.write(output_pcm), loop).result(timeout=10)
+                        asyncio.run_coroutine_threadsafe(writer.write(chunk.pcm), loop).result(timeout=10)
                 if not seen:
                     raise ValueError("TTS stream returned no PCM")
-                return bytes(pcm)
+                if not buffered:
+                    return b""
+                output_pcm = trim_quiet_lead(bytes(pcm))
+                action.timings_ms["quiet_lead_removed"] = (len(pcm) - len(output_pcm)) // 32
+                if self.speaker_gain_db:
+                    samples = np.frombuffer(output_pcm, dtype='<i2').astype(np.float64)
+                    output_pcm = np.rint(samples * 10 ** (self.speaker_gain_db / 20)).astype('<i2').tobytes()
+                return output_pcm
             finally:
                 close = getattr(source, "close", None)
                 if callable(close):

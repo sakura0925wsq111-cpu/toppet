@@ -94,3 +94,21 @@ def test_auto_asr_without_cuda_libraries_starts_on_cpu(tmp_path):
     engine = IsolatedWhisperEngine(device="auto", cuda_library_dir=tmp_path)
     assert engine.device == "cpu"
     assert engine.compute_type == "int8"
+
+
+def test_long_turn_worker_boundary():
+    code = """
+import base64, json, sys
+print(json.dumps({'ready': True}), flush=True)
+for line in sys.stdin:
+    print(json.dumps({'text': str(len(base64.b64decode(json.loads(line)['pcm'])))}), flush=True)
+"""
+    engine = IsolatedWhisperEngine(command=[sys.executable, '-u', '-c', code])
+    try:
+        for seconds in (13, 30):
+            size = seconds * 32000
+            assert engine.transcribe_pcm(bytes(size)) == str(size)
+        with pytest.raises(ValueError, match='30 second'):
+            engine.transcribe_pcm(bytes(960002))
+    finally:
+        engine.close()

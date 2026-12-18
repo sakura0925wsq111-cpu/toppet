@@ -21,6 +21,7 @@ import uvicorn
 from .bridge_pipeline import BridgePipeline, PipelineCancelled
 from .hardware_control import DeviceLink, HardwareControl, install_control_routes
 from .qwen_service import QwenServiceController
+from audio.asr.isolated_whisper import MAX_RECORDING_BYTES
 from audio.tts.qwen_engine import QwenTTSEngine, resolve_tts_config
 
 logger = logging.getLogger("toppet.host_service")
@@ -275,7 +276,7 @@ async def _handle_v2_websocket(
                 return
             binary = message.get("bytes")
             if binary is not None:
-                if pending_frame is None or active_session is None:
+                if pending_frame is None:
                     await send_json({
                         "type": "error",
                         "session_id": active_session or "none",
@@ -327,7 +328,6 @@ async def _handle_v2_websocket(
                 active_session = session_id
                 pcm_chunks.clear()
                 expected_sequence = 0
-                service.session_cancel_event(session_id)
                 service.latency.record(
                     "session_created", session_id=session_id, device_id=device_id
                 )
@@ -348,6 +348,15 @@ async def _handle_v2_websocket(
                         "message": "previous mic_frame had no binary payload",
                     })
                 accept = session_id == active_session and frame_bytes == 640
+                if accept and sequence >= MAX_RECORDING_BYTES // 640:
+                    # Check before filling sequence gaps or forwarding a truncated turn.
+                    cancel_active()
+                    pcm_chunks.clear()
+                    control_link.legacy_busy = False
+                    control_link.legacy_session = None
+                    accept = False
+                    await send_json({"type": "error", "session_id": session_id,
+                                     "code": "RECORDING_TOO_LONG"})
                 if accept and sequence != expected_sequence:
                     await send_json({
                         "type": "error",
@@ -388,6 +397,9 @@ async def _handle_v2_websocket(
                     sequence=max(0, expected_sequence - 1),
                     buffer_bytes=len(pcm),
                 )
+                # Register before scheduling so an immediate interrupt is observed.
+                # Aborted recordings that never reach ASR need no persistent event.
+                service.session_cancel_event(session_id)
                 task = asyncio.create_task(run_pipeline(session_id, pcm))
                 processing_tasks.add(task)
                 task.add_done_callback(processing_tasks.discard)
