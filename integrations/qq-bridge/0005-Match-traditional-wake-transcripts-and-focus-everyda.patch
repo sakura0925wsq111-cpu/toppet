@@ -1,0 +1,63 @@
+From f08a694da227ef9075f93eb5c06175db9fa645f7 Mon Sep 17 00:00:00 2001
+From: sakura0925wsq111-cpu <sakura.0925wsq111@gmail.com>
+Date: Fri, 18 Dec 2026 19:49:43 +0800
+Subject: [PATCH] Match traditional wake transcripts and focus everyday weather
+ requests
+
+---
+ scripts/test-hardware-channel.mjs |  8 ++++++++
+ src/hardware-channel.js           | 12 +++++++++---
+ 2 files changed, 17 insertions(+), 3 deletions(-)
+
+diff --git a/scripts/test-hardware-channel.mjs b/scripts/test-hardware-channel.mjs
+index 3cde160..3a5925d 100644
+--- a/scripts/test-hardware-channel.mjs
++++ b/scripts/test-hardware-channel.mjs
+@@ -248,3 +248,11 @@ test('omitted public reply ID still requires the current full capability', async
+     await until(() => f.channel.snapshot(b.turn_id).playback_confirmed);
+   } finally { await f.close(); }
+ });
++
++test('traditional ASR wake forms and simple weather guidance', () => {
++  for (const s of ['在嗎', '在 嗎？', '大肥魚，你在嗎？']) assert.equal(quickAnswer(s), '在呢，你说。');
++  assert.equal(quickAnswer('在嗎，今天幾號？'), null);
++  assert.equal(quickAnswer('今天星期幾', new Date(2026,11,18)), '今天是星期五。');
++  assert.match(hardwareReplyGuidance('今天天气怎么样'), /只抓取一个/);
++  assert.doesNotMatch(hardwareReplyGuidance('详细分析天气预警'), /只抓取一个/);
++});
+diff --git a/src/hardware-channel.js b/src/hardware-channel.js
+index af2c00e..dde91ee 100644
+--- a/src/hardware-channel.js
++++ b/src/hardware-channel.js
+@@ -21,8 +21,11 @@ const validLocalOrigin = raw => {
+ 
+ // Only standalone, context-free requests. Never match a prefix of a longer question.
+ export function quickAnswer(transcript, now = new Date()) {
+-  const s = transcript.trim().replace(/[！!。？?，,、.\s]+$/u, '').replace(/^大肥鱼[，,\s]*/u, '');
+-  if (!s && /^大肥鱼[！!。？?，,、.\s]*$/u.test(transcript.trim())) return '在呢，你说。';
++  // Normalize only the local intent matcher, preserving the original transcript.
++  const normalized = transcript.trim().replace(/\s+/gu, '').replace(/[嗎魚聽幾禮點鐘現號週]/gu,
++    c => '吗鱼听几礼点钟现号周'['嗎魚聽幾禮點鐘現號週'.indexOf(c)]);
++  const s = normalized.replace(/[！!。？?，,、.\s]+$/u, '').replace(/^大肥鱼[，,\s]*/u, '');
++  if (!s && /^大肥鱼[！!。？?，,、.\s]*$/u.test(normalized)) return '在呢，你说。';
+   if (/^(?:你在吗|在吗|在不在|你在不在|听得到吗|能听到吗)$/u.test(s)) return '在呢，你说。';
+   if (/^(?:今天|今日)(?:是)?(?:星期|周|礼拜)几[呀啊呢]?$/u.test(s))
+     return '今天是星期' + '日一二三四五六'[now.getDay()] + '。';
+@@ -39,10 +42,13 @@ export function hardwareReplyGuidance(transcript) {
+   const text = String(transcript).trim();
+   const greeting = /^(你好[呀啊]?|您好|嗨|哈[喽囉啰]|在[吗嗎]|早上好|晚上好|早安|晚安|谢谢|謝謝)[！!。？?，,\s]*$/u.test(text);
+   const detail = /详细|詳細|解释|解釋|为什么|為什麼|步骤|步驟|回忆|回憶|列出|记得|記得|方案|分析|怎么|怎麼/.test(text);
++  const weather = /天气|天氣|气温|氣溫|下雨|下雪/u.test(text) && !/详细|詳細|分析|比较|比較|预警|預警|台风|颱風|安全|核实|核實/u.test(text)
++    ? '日常天气快问：优先查当地气象部门。一次搜索，必要时只抓取一个权威页面，地点和日期匹配且信息足够就立即回答。无法确认就直说，不猜测。优先一句说天气和气温，省略无关数据。'
++    : '';
+   const length = greeting ? '本轮是简单问候，只用一句自然回应，通常4到12字，不扩写安慰或重复旧话题。'
+     : detail ? '本轮涉及解释、回忆或具体问题，保留必要信息，最多120字；不要为了短而省掉用户明确要求的内容。'
+     : '普通当面闲聊优先一句、通常8到18字，先说最有用的一句，直接回应当前讲话；无需重复复述用户原话或堆叠安慰。若问题需要更多信息，可展开到120字。';
+-  return '先理解用户，再调用一次 hardware_reply 回答；保留原有人格与口吻，可选择表情。' + length
++  return '先理解用户，再调用一次 hardware_reply 回答；保留原有人格与口吻，可选择表情。' + length + weather
+     + '不要调用QQ工具、等待QQ消息或输出执行汇报。';
+ }
+ 
+-- 
+2.54.0.windows.1
+
