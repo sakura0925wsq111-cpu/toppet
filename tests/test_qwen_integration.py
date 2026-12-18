@@ -152,3 +152,27 @@ def test_first_pcm_is_forwarded_without_waiting_for_next_codec_chunk():
     assert not worker.is_alive() and received and received[0].pcm
     gate.set()
     source.close()
+
+
+def test_fixed_phrases_are_voice_local_complete_and_interruptible():
+    from audio.pcm import AudioChunk
+    engine = QwenTTSEngine(runtime='fast', delivery_mode='buffered')
+    chunks = [AudioChunk(b'aa', 16000, 1, 16, 0), AudioChunk(b'', 16000, 1, 16, 1, True)]
+    with patch.object(engine, '_generate', return_value=chunks) as generate:
+        engine.prefetch()
+        assert engine.ready_phrases == generate.call_count == 8
+        assert list(engine.synthesize_stream('在呢，你说。')) == chunks
+        stop = threading.Event()
+        stream = engine.synthesize_stream('今天是星期五。', stop)
+        assert next(stream) == chunks[0]
+        stop.set()
+        assert list(stream) == []
+        assert generate.call_count == 8
+        for _ in range(2):
+            assert list(engine.synthesize_stream('其他对话')) == chunks
+        assert generate.call_count == 10
+        assert QwenTTSEngine(voice_id='another').ready_phrases == 0
+    fresh = QwenTTSEngine(runtime='fast', delivery_mode='buffered')
+    with patch.object(fresh, '_generate', return_value=chunks[:1]):
+        fresh.prefetch()
+        assert fresh.ready_phrases == 0

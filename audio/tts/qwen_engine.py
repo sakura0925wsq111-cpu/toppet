@@ -1,6 +1,8 @@
 """Qwen sentence synthesis over HTTP; only the companion process imports torch."""
 from __future__ import annotations
 
+import logging
+from datetime import date
 import os
 import re
 import threading
@@ -37,6 +39,9 @@ class QwenTTSEngine(TTSEngine):
         if delivery_mode not in {'streaming', 'buffered'}:
             raise ValueError('Invalid Qwen delivery mode')
         self.delivery_mode = delivery_mode
+        # Per-engine, fixed phrases only. Never retain arbitrary conversations.
+        self._phrases = {}
+        self._prefetch_stop = threading.Event()
 
     @property
     def engine_name(self):
@@ -76,7 +81,46 @@ class QwenTTSEngine(TTSEngine):
         finally:
             response.close()
 
+    @property
+    def ready_phrases(self):
+        return len(self._phrases)
+
+    def stop_prefetch(self):
+        self._prefetch_stop.set()
+
+    def prefetch(self):
+        if self.delivery_mode != "buffered" or self.runtime != "fast":
+            return
+        day = date.today().weekday()
+        phrases = ["在呢，你说。"] + [
+            "今天是星期" + "一二三四五六日"[(day + offset) % 7] + "。" for offset in range(7)
+        ]
+        for phrase in phrases:
+            if self._prefetch_stop.is_set():
+                break
+            try:
+                chunks = tuple(self._generate(phrase, self._prefetch_stop))
+                if (not self._prefetch_stop.is_set() and chunks and chunks[-1].is_final
+                        and any(c.pcm for c in chunks)):
+                    self._phrases[phrase] = chunks
+            except Exception:
+                if not self._prefetch_stop.is_set():
+                    logging.getLogger(__name__).warning("Voice prefetch unavailable", exc_info=True)
+                break
+
     def synthesize_stream(self, text: str, cancel_event: threading.Event | None = None) -> Iterator[AudioChunk]:
+        cached = self._phrases.get(text)
+        if cached:
+            for chunk in cached:
+                if cancel_event is not None and cancel_event.is_set():
+                    return
+                yield chunk
+            return
+        # Real speech always takes priority over speculative GPU work.
+        self.stop_prefetch()
+        yield from self._generate(text, cancel_event)
+
+    def _generate(self, text, cancel_event):
         # The server returns a whole sentence. A receiver thread lets cancellation
         # discard pending audio immediately even while HTTP is waiting for synthesis.
         if cancel_event is not None and cancel_event.is_set():

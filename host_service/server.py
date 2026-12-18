@@ -47,7 +47,16 @@ def create_app(pipeline: BridgePipeline | None = None) -> FastAPI:
                 await asyncio.to_thread(voice_service.start_and_wait)
             await asyncio.to_thread(service.preload)
             async with service.gateway_connection():
-                yield
+                engine = service.tts_engine
+                warm = None
+                if isinstance(engine, QwenTTSEngine) and service.channel_config.get("quickReplies", True):
+                    warm = asyncio.create_task(asyncio.to_thread(engine.prefetch))
+                try:
+                    yield
+                finally:
+                    if warm is not None:
+                        engine.stop_prefetch()
+                        await warm
         finally:
             await hardware.close()
             service.close()
@@ -72,6 +81,7 @@ def create_app(pipeline: BridgePipeline | None = None) -> FastAPI:
             "character_id": service.character_id,
             "asr": service.asr_name,
             "tts": service.tts_name,
+            "ready_phrases": getattr(service.tts_engine, "ready_phrases", 0),
             "tts_voice": getattr(service.tts_engine, "voice_id", None),
             "chat_backend": service.chat_backend,
             "speaker_gain_db": hardware.speaker_gain_db,

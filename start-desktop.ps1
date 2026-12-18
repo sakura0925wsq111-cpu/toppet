@@ -25,13 +25,27 @@ try {
         $bridge = Get-Content -LiteralPath 'D:\dafeiyu\qq-bridge\hardware.channel.local.json' -Raw -Encoding UTF8 | ConvertFrom-Json
         $token = (Get-Content -LiteralPath $bridge.hostTokenFile -Raw).Trim()
         $headers = @{ Authorization = "Bearer $token" }
+        $attemptedRecovery = $false
         $deadline = [DateTime]::UtcNow.AddSeconds(15)
         do {
             $devices = Invoke-RestMethod 'http://127.0.0.1:8765/api/control/devices' -Headers $headers -TimeoutSec 3
             $online = $devices.devices | Where-Object { $_.device_id -eq $bridge.deviceId -and $_.online }
             if ($online) { break }
+            if ([DateTime]::UtcNow -ge $deadline) {
+                if ($attemptedRecovery) { break }
+                $attemptedRecovery = $true
+                Push-Location $PSScriptRoot
+                try {
+                    $result = & (Join-Path $PSScriptRoot '.venv\Scripts\python.exe') -m tools.recover_offline
+                    if ($result -eq 'reset') {
+                        Add-Content -LiteralPath $logPath -Encoding UTF8 -Value "$(Get-Date -Format o) Offline USB recovery"
+                        $deadline = [DateTime]::UtcNow.AddSeconds(20)
+                    }
+                } finally { Pop-Location }
+                if ($result -ne 'reset') { break }
+            }
             Start-Sleep -Milliseconds 800
-        } while ([DateTime]::UtcNow -lt $deadline)
+        } while ($true)
 
         if ($online) {
             $message = '大肥鱼已就绪。按住实体键说话，松开后等它回复。'
