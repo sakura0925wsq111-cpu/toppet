@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import os
+import re
 import threading
 from collections.abc import Iterator
+from pathlib import Path
 
 import requests
 from common.audio_capture import capture_enabled, save_pcm
@@ -12,9 +14,15 @@ from .base_tts import TTSEngine
 from audio.pcm import AudioChunk, IncrementalPCMResampler
 
 
-def resolve_tts_config(profile: dict) -> dict:
+def resolve_tts_config(profile: dict, *, voice_name: str | None = None) -> dict:
     config = dict(profile.get('tts', {}))
     config['qwen_runtime'] = os.getenv('TOPPET_QWEN_RUNTIME', config.get('qwen_runtime', 'baseline'))
+    if voice_name is not None:
+        if not isinstance(voice_name, str) or not re.fullmatch(r'[a-z0-9][a-z0-9-]*', voice_name):
+            raise ValueError('qwenVoice must be a Qwen voice directory name')
+        runtime_root = Path(config.get('runtime_root', r'D:\Qwen3TTS'))
+        config['voice'] = f'qwen-{voice_name}'
+        config['voice_dir'] = str(runtime_root / 'voices' / voice_name)
     return config
 
 

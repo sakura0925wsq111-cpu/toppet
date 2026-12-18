@@ -107,6 +107,16 @@ def test_runtime_switch_does_not_change_voice_identity(monkeypatch):
     assert 'qwen_runtime' not in profile['tts']
 
 
+@pytest.mark.parametrize('voice_name', ['audio-20261214', 'user-20261028'])
+def test_selecting_a_voice_updates_the_id_and_directory(tmp_path, voice_name):
+    profile = {'tts': {'engine': 'qwen', 'voice': 'qwen-user-20261028', 'runtime_root': str(tmp_path)}}
+    config = resolve_tts_config(profile, voice_name=voice_name)
+    controller = QwenServiceController(config)
+    assert controller.voice_id == f'qwen-{voice_name}'
+    assert controller.voice_dir == tmp_path / 'voices' / voice_name
+    assert profile['tts']['voice'] == 'qwen-user-20261028'
+
+
 def test_abandoned_stream_cancels_only_its_request_id():
     response=Response(bytes(20000))
     response.headers={**response.headers,'X-Request-Id':'cancel-only-this-turn'}

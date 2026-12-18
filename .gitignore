@@ -28,3 +28,9 @@ artifacts/
 firmware/toppet_pet/data/
 firmware/toppet_pet/expression_manifest.h
 firmware/toppet_pet/net_config.h
+
+# Private assistant history and local experiments
+/.workbuddy/
+/.workbuddy-ai/
+/tmp/
+*.private.json

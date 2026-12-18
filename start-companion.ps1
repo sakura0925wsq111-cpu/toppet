@@ -55,6 +55,9 @@ if ($taskHostListener) {
     if ($taskHostHealth.chat_backend -ne 'qq-bridge') {
         throw 'Port 8765 belongs to a TopPet host outside the QQ Bridge workflow.'
     }
+    if ($taskConfig.qwenVoice -and $taskHostHealth.tts_voice -ne "qwen-$($taskConfig.qwenVoice)") {
+        throw 'TopPet is running with a different voice. Stop the TopPet host and its Qwen process before starting with the selected voice.'
+    }
 }
 if (-not $taskHostListener) {
     $taskShell = (Get-Process -Id $PID).Path
@@ -63,7 +66,8 @@ if (-not $taskHostListener) {
         -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -RedirectStandardOutput (Join-Path $taskLogRoot 'host.stdout.log') `
         -RedirectStandardError (Join-Path $taskLogRoot 'host.stderr.log') -PassThru
 }
-for ($taskAttempt = 0; $taskAttempt -lt 80; $taskAttempt++) {
+$taskHostDeadline = [DateTime]::UtcNow.AddSeconds(150)
+while ([DateTime]::UtcNow -lt $taskHostDeadline) {
     try {
         $taskHostHealth = Invoke-RestMethod 'http://127.0.0.1:8765/health' -TimeoutSec 1
         if ($taskHostHealth.chat_backend -eq 'qq-bridge') {
@@ -72,6 +76,7 @@ for ($taskAttempt = 0; $taskAttempt -lt 80; $taskAttempt++) {
             return
         }
     } catch {}
+    if ($taskHostProcess -and $taskHostProcess.HasExited) { break }
     Start-Sleep -Milliseconds 500
 }
 throw "TopPet qq-bridge host not ready. Inspect $taskLogRoot"

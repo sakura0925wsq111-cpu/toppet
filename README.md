@@ -4,6 +4,8 @@ TopPet 是大肥鱼的实体语音入口。按住 ESP32-S3 桌宠的实体键说
 
 ![TopPet 实体样机](docs/assets/toppet-prototype.jpg)
 
+[查看 2026-12-18 实机进展、延迟统计与 S2 打样说明](docs/progress-2026-12-18.md)
+
 ## 当前功能
 
 - **按键语音对话**。设备通过 WebSocket v2 上传录音，Windows 主机用独立进程中的 Whisper small 转写，支持 GPU 加速和 CPU 回退。QQ Bridge 将文字交给大肥鱼的 DSH 会话。
@@ -23,6 +25,8 @@ flowchart LR
 ```
 
 ## 启动
+
+本机可双击桌面上的「启动大肥鱼」。它会准备电脑热点和语音服务，并显示桌宠是否已连接。看到「大肥鱼已就绪」后，按住实体键说话，松开等它回复。
 
 使用配置好的 Windows 主机、QQ Bridge、DSH 和 Qwen fast 运行环境。设备与主机通过局域网或电脑热点通信。在本仓库根目录运行：
 

@@ -10,6 +10,8 @@
 
 启动前准备已绑定设备的 QQ Bridge、DSH 和 Qwen fast 运行环境。默认部署下，Qwen 启动器会检查 `D:/Qwen3TTS/.venv-fast/Scripts/python.exe`、模型权重和本地音色文件，或复用已就绪且运行模式与音色匹配的 Qwen 服务。
 
+硬件音色由 `D:/dafeiyu/qq-bridge/hardware.channel.local.json` 的 `qwenVoice` 字段指定，值为 `D:/Qwen3TTS/voices/` 下的音色目录名。切回原声时设为 `user-20261028`，停止当前 TopPet 主机及其 Qwen 进程，再用 `start-companion.ps1` 启动。主机 `/health` 的 `tts_voice` 字段会显示正在使用的音色 ID。
+
 从当前 TopPet 检出目录运行 `start-companion.ps1`。脚本管理本机已安装的 DSH 后台、QQ Bridge 和当前检出的 TopPet 主机。默认路径沿用 D 盘部署。如果 8765 上仍有旧主机在运行，先退出该进程。
 
 ```powershell

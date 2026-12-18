@@ -64,7 +64,7 @@ class BridgePipeline:
         if not config.get("enabled") or not str(config.get("userQQ", "")).isdigit():
             raise ValueError("qq-bridge hardware channel is not enabled or bound")
         manager = CharacterManager()
-        voice = resolve_tts_config(manager.get_profile(character_id))
+        voice = resolve_tts_config(manager.get_profile(character_id), voice_name=config.get("qwenVoice"))
         if voice.get("engine") != "qwen":
             raise ValueError("hardware channel requires the configured Qwen voice")
         tts = QwenTTSEngine(api_url=voice.get("api_url", "http://127.0.0.1:9891"),

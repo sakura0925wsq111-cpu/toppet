@@ -1,7 +1,8 @@
 param(
-    [string]$UpstreamProfile = 'ZMGY',
+    [string]$UpstreamProfile,
     [string]$Ssid = 'TopPet-Host',
-    [switch]$Stop
+    [switch]$Stop,
+    [switch]$ReuseExisting
 )
 
 # Run with Windows PowerShell 5.1, which includes the WinRT projection.
@@ -32,11 +33,16 @@ function Wait-WinRtAction($Operation) {
 $taskRepo = Split-Path -Parent $PSScriptRoot
 $taskPrivate = Join-Path $taskRepo 'artifacts\hardware-mcp-20261028'
 $taskProfile = [Windows.Networking.Connectivity.NetworkInformation]::GetConnectionProfiles() |
-    Where-Object { $_.ProfileName -eq $UpstreamProfile -and $_.IsWlanConnectionProfile } |
+    Where-Object {
+        $_.IsWlanConnectionProfile -and
+        (!$UpstreamProfile -or $_.ProfileName -eq $UpstreamProfile) -and
+        ($Stop -or [string]$_.GetNetworkConnectivityLevel() -eq 'InternetAccess')
+    } |
     Select-Object -First 1
-if (-not $taskProfile -or (-not $Stop -and [string]$taskProfile.GetNetworkConnectivityLevel() -ne 'InternetAccess')) {
+if (-not $taskProfile) {
     throw 'The requested upstream Wi-Fi is not connected to the internet.'
 }
+$UpstreamProfile = $taskProfile.ProfileName
 $taskManager = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager]::CreateFromConnectionProfile($taskProfile)
 $taskOld = $taskManager.GetCurrentAccessPointConfiguration()
 if ($Stop) {
@@ -45,27 +51,37 @@ if ($Stop) {
     [ordered]@{ stopped=$true; upstream=$UpstreamProfile } | ConvertTo-Json -Compress
     return
 }
-if ([string]$taskManager.TetheringOperationalState -ne 'Off') {
-    throw 'An existing hotspot is active; leave its configuration unchanged.'
-}
 $taskBand = [Windows.Networking.NetworkOperators.TetheringWiFiBand]::TwoPointFourGigahertz
-$taskBandSupported = Wait-WinRtOperation -Operation ($taskOld.IsBandSupportedAsync($taskBand)) -ResultType ([bool])
-if (-not $taskBandSupported) { throw 'This adapter does not support a 2.4 GHz hotspot.' }
-New-Item -ItemType Directory -Path $taskPrivate -Force | Out-Null
-$taskBackup = Join-Path $taskPrivate 'hotspot.before.private.json'
-if (-not (Test-Path -LiteralPath $taskBackup)) {
-    [ordered]@{ ssid=$taskOld.Ssid; passphrase=$taskOld.Passphrase; band=[string]$taskOld.Band; state='Off' } |
-        ConvertTo-Json | Set-Content -LiteralPath $taskBackup -Encoding UTF8
-}
-$taskNew = New-Object Windows.Networking.NetworkOperators.NetworkOperatorTetheringAccessPointConfiguration
-$taskNew.Ssid = $Ssid
-$taskNew.Passphrase = if ($taskOld.Ssid -eq $Ssid) { $taskOld.Passphrase } else { [Guid]::NewGuid().ToString('N').Substring(0, 16) }
-$taskNew.Band = $taskBand
-Wait-WinRtAction -Operation ($taskManager.ConfigureAccessPointAsync($taskNew))
-$taskStart = Wait-WinRtOperation -Operation ($taskManager.StartTetheringAsync()) -ResultType ([Windows.Networking.NetworkOperators.NetworkOperatorTetheringOperationResult])
-if ([string]$taskStart.Status -ne 'Success') {
-    Wait-WinRtAction -Operation ($taskManager.ConfigureAccessPointAsync($taskOld))
-    throw ('Windows hotspot start failed: ' + [string]$taskStart.Status + ' ' + $taskStart.AdditionalErrorMessage)
+$taskState = [string]$taskManager.TetheringOperationalState
+$taskCurrent = Join-Path $taskPrivate 'hotspot.current.private.json'
+if ($taskState -eq 'Off') {
+    $taskBandSupported = Wait-WinRtOperation -Operation ($taskOld.IsBandSupportedAsync($taskBand)) -ResultType ([bool])
+    if (-not $taskBandSupported) { throw 'This adapter does not support a 2.4 GHz hotspot.' }
+    New-Item -ItemType Directory -Path $taskPrivate -Force | Out-Null
+    $taskBackup = Join-Path $taskPrivate 'hotspot.before.private.json'
+    if (-not (Test-Path -LiteralPath $taskBackup)) {
+        [ordered]@{ ssid=$taskOld.Ssid; passphrase=$taskOld.Passphrase; band=[string]$taskOld.Band; state='Off' } |
+            ConvertTo-Json | Set-Content -LiteralPath $taskBackup -Encoding UTF8
+    }
+    $taskSaved = if (Test-Path -LiteralPath $taskCurrent) {
+        Get-Content -LiteralPath $taskCurrent -Raw | ConvertFrom-Json
+    }
+    $taskNew = New-Object Windows.Networking.NetworkOperators.NetworkOperatorTetheringAccessPointConfiguration
+    $taskNew.Ssid = $Ssid
+    $taskNew.Passphrase = if ($taskOld.Ssid -eq $Ssid) { $taskOld.Passphrase }
+        elseif ($taskSaved.ssid -eq $Ssid -and $taskSaved.passphrase) { $taskSaved.passphrase }
+        else { [Guid]::NewGuid().ToString('N').Substring(0, 16) }
+    $taskNew.Band = $taskBand
+    Wait-WinRtAction -Operation ($taskManager.ConfigureAccessPointAsync($taskNew))
+    $taskStart = Wait-WinRtOperation -Operation ($taskManager.StartTetheringAsync()) -ResultType ([Windows.Networking.NetworkOperators.NetworkOperatorTetheringOperationResult])
+    if ([string]$taskStart.Status -ne 'Success') {
+        Wait-WinRtAction -Operation ($taskManager.ConfigureAccessPointAsync($taskOld))
+        throw ('Windows hotspot start failed: ' + [string]$taskStart.Status + ' ' + $taskStart.AdditionalErrorMessage)
+    }
+} elseif ($ReuseExisting -and $taskState -eq 'On' -and $taskOld.Ssid -eq $Ssid -and $taskOld.Band -eq $taskBand) {
+    $taskNew = $taskOld
+} else {
+    throw 'Another hotspot is active, or the current hotspot is still changing state.'
 }
 $taskGateway = $null
 for ($taskAttempt = 0; $taskAttempt -lt 10 -and -not $taskGateway; $taskAttempt++) {
@@ -81,5 +97,5 @@ for ($taskAttempt = 0; $taskAttempt -lt 10 -and -not $taskGateway; $taskAttempt+
 }
 if (-not $taskGateway) { throw 'Hotspot started but its local gateway could not be identified.' }
 [ordered]@{ ssid=$Ssid; passphrase=$taskNew.Passphrase; band='2.4GHz'; gateway=$taskGateway; upstream=$UpstreamProfile } |
-    ConvertTo-Json | Set-Content -LiteralPath (Join-Path $taskPrivate 'hotspot.current.private.json') -Encoding UTF8
+    ConvertTo-Json | Set-Content -LiteralPath $taskCurrent -Encoding UTF8
 [ordered]@{ started=$true; ssid=$Ssid; band='2.4GHz'; gateway=$taskGateway; upstream=$UpstreamProfile } | ConvertTo-Json -Compress

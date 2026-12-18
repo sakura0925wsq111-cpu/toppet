@@ -1,0 +1,47 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1">
+<title>大肥鱼 · 暖白 8°桌宠</title><style>body{background:#302723;color:#ffecd7;text-align:center;font:15px system-ui;margin:0}canvas{width:100%;height:51vh;cursor:grab;touch-action:none}button{background:#483931;color:inherit;border:1px solid #826c60;border-radius:10px;font:inherit;padding:8px 15px;margin:4px}button:hover{background:#755742}h2{font-weight:500;margin:20px auto 0}p{color:#cdb8a4;font-size:13px}</style>
+<h2>大肥鱼　·　暖白 8° · 声孔 S2</h2><canvas></canvas><div><button onclick="pose(.34,.19)">书桌视角</button><button onclick="pose(0,0)">正面</button><button onclick="pose(1.57,.02)">右侧声孔</button><button onclick="pose(-1.57,.02)">左侧拾音</button><button onclick="pose(2.97,.07)">背面</button><button onclick="pose(0,1.44)">顶键</button><button onclick="if(step!==6)choose(6);split=!split;yaw=.99;el=.32;paint()">拆开 / 合拢</button></div><p>拖动查看　·　固定仰角 8°　·　原机声孔按官方图估算 · 省略螺丝</p>
+<style>section{max-width:670px;margin:12px auto;text-align:left;padding:14px 20px;background:#443631;border-radius:15px}section p{font-size:15px;line-height:1.6;color:#faebd6}button.on{background:#ffe3bb;color:#392b20}button{cursor:pointer}</style>
+<section><div id="steps"></div><p id="info"></p></section>
+<script>
+const c=document.querySelector("canvas"),g=c.getContext("webgl2"),program=g.createProgram()
+function stage(kind,src){
+const sh=g.createShader(kind);g.shaderSource(sh,'#version 300 es\nprecision highp float;\n'+src);g.compileShader(sh);if(!g.getShaderParameter(sh,g.COMPILE_STATUS))throw Error(g.getShaderInfoLog(sh));g.attachShader(program,sh)}
+stage(g.VERTEX_SHADER,`layout(location=0) in vec3 position;uniform mat3 R;uniform vec3 shift;uniform vec2 fit;out vec3 world;out vec3 p;
+void main(){p=position;world=R*(p+shift);gl_Position=vec4(world.xy*fit,-world.z*.005,1.);}`)
+stage(g.FRAGMENT_SHADER,`in vec3 world;in vec3 p;uniform int tag;uniform sampler2D avatar;out vec4 pixel;
+void main(){
+ vec3 n=normalize(cross(dFdx(world),dFdy(world)));vec3 l=normalize(vec3(-.55,.9,.65));
+ float v=.65+.43*max(dot(n,l),0.)+.055*max(n.x,0.);
+ vec3 ink=vec3(1.,.89,.74);
+ if(tag==0&&abs(p.x)<10.&&abs(p.z-8.)<2.&&p.y> -1.27)ink*=p.y>-.97?.23:.91;
+ if(tag==0&&abs(p.x)>23.5&&abs(p.x)<26.65&&p.z>34.&&p.z<59.&&p.y<22.)ink*=.78;
+ if(tag==0&&p.z>14.5&&p.z<18.4&&p.y>2.)ink*=.55;
+ if(tag==3)ink=vec3(.25,.215,.19);if(tag==4)ink=abs(p.x)>22.95?vec3(.93,.90,.83):vec3(.13,.11,.09);
+ if(tag==6)ink*=.97;
+ float spec=pow(max(0.,dot(n,normalize(l+vec3(0.,0.,1.)))),35.);
+ vec3 color=ink*v+.11*spec;
+ if(tag==5){vec2 uv=vec2(p.x,43.6-(16.8+.139173*(p.y-4.)+.990268*(p.z-17.1)))/39.+.5; color=vec3(.07,.06,.065);if(all(greaterThan(uv,vec2(0.)))&&all(lessThan(uv,vec2(1.)))){vec4 tex=texture(avatar,uv*vec2(.975,.90)+vec2(.012,.08));color=mix(color,tex.rgb,tex.a);}color+=.13*spec;}
+ pixel=vec4(color,1.);}`)
+g.linkProgram(program);if(!g.getProgramParameter(program,g.LINK_STATUS))throw Error(g.getProgramInfoLog(program));g.useProgram(program);g.enable(g.DEPTH_TEST)
+const loc=t=>g.getUniformLocation(program,t),data=__DATA__.map(([id,v,f])=>{let vao=g.createVertexArray();g.bindVertexArray(vao);g.bindBuffer(g.ARRAY_BUFFER,g.createBuffer());g.bufferData(g.ARRAY_BUFFER,new Float32Array(v.flat()),g.STATIC_DRAW);g.vertexAttribPointer(0,3,g.FLOAT,false,0,0);g.enableVertexAttribArray(0);g.bindBuffer(g.ELEMENT_ARRAY_BUFFER,g.createBuffer());g.bufferData(g.ELEMENT_ARRAY_BUFFER,new Uint32Array(f),g.STATIC_DRAW);return [id,vao,f.length]})
+let step=6
+const notes=[
+['主壳','清掉开窗、键孔和螺丝孔里的残余支撑。把主机顶键对准壳内三条导槽。'],
+['主机','保留微雪原装外壳。从背面沿 8° 方向向前、略向上平推。注意屏幕四角和按键，遇阻就退出。'],
+['转接头','从底部向上略向后插入，母口朝机背。先接线试充和数据连接，再拔掉外线。'],
+['底托','托面与转接头名义间隙 0.4 mm。按实测用薄软垫消隙，不能把力传给接口。底托斜向上装，螺丝竖直锁，两颗 M2×6。'],
+['后盖','后盖从背面水平合上。两颗 M2×8 从后面水平锁入。先检查接缝自然闭合，不能靠螺丝拉齐。'],
+['顶键','机身固定后，最后贴三颗独立键帽。先用临时胶点试回弹。拆机顺序相反，先取键帽。'],
+['整机','可拖动旋转。实测录音、外放、按键、充电线插拔与稳定性。图中隐藏紧固件，拆分图仅表示零件关系。']]
+function choose(i){step=i;split=false;[yaw,el]=[[2.75,.2],[2.8,.24],[2.4,-.64],[2.96,-1.14],[2.93,.1],[.32,1.1],[.55,.17]][i];document.getElementById('info').textContent=notes[i][1];document.querySelectorAll('#steps button').forEach((b,j)=>b.classList.toggle('on',j===i));paint()}
+document.getElementById('steps').innerHTML=notes.map(([n],i)=>'<button onclick="choose('+i+')">'+(i+1)+' '+n+'</button>').join('')
+let yaw=.75,el=.20,split=false
+function pose(a,b){if(step!==6)choose(6);yaw=a;el=b;split=false;paint()}
+function paint(){let w=c.width=c.clientWidth*devicePixelRatio,h=c.height=c.clientHeight*devicePixelRatio;g.viewport(0,0,w,h);g.clearColor(.188,.153,.137,1);g.clear(g.COLOR_BUFFER_BIT|g.DEPTH_BUFFER_BIT)
+let a=Math.cos(yaw),b=Math.sin(yaw),d=Math.cos(el),e=Math.sin(el),k=Math.min(w,h)/(split?82:45)
+g.uniformMatrix3fv(loc('R'),false,[a,-b*e,b*d,b,a*e,-a*d,0,d,e]);g.uniform2f(loc('fit'),k/w,k/h)
+for(let [id,vao,count] of data){if([0,4,3,2,1,1,5][id]>step)continue;g.bindVertexArray(vao);g.uniform1i(loc('tag'),id);g.uniform3f(loc('shift'),0,-15+(split?[-35,34,0,0,0,0,-35][id]:0),-35+(split?[0,0,-30,-10,0,0,12][id]:0));g.drawElements(g.TRIANGLES,count,g.UNSIGNED_INT,0)}}
+c.onpointerdown=t=>c.setPointerCapture(t.pointerId);c.onpointermove=t=>{if(c.hasPointerCapture(t.pointerId)){yaw-=t.movementX*.011;el=Math.min(1.56,Math.max(-1.56,el+t.movementY*.011));paint()}}
+const im=new Image();im.onload=()=>{g.bindTexture(g.TEXTURE_2D,g.createTexture());g.texImage2D(g.TEXTURE_2D,0,g.RGBA,g.RGBA,g.UNSIGNED_BYTE,im);g.generateMipmap(g.TEXTURE_2D);choose(6);pose(1.2,.1)};im.src='data:image/gif;base64,__ICON__';onresize=paint
+</script>
