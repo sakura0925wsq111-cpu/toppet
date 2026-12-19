@@ -4,6 +4,8 @@ TopPet 是大肥鱼的实体语音入口。按住 ESP32-S3 桌宠的实体键说
 
 ![TopPet 实体样机](docs/assets/toppet-prototype.jpg)
 
+[查看 2026-12-19 普通聊天与联网延迟实测](docs/voice-latency-2026-12-19.md)
+
 [查看 2026-12-18 实机进展、延迟统计与 S2 打样说明](docs/progress-2026-12-18.md)
 
 ## 当前功能

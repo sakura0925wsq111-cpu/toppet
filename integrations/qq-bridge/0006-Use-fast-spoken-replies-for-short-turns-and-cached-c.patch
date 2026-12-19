@@ -1,0 +1,346 @@
+From e68143d52a4df81f16b45592908446817abf6789 Mon Sep 17 00:00:00 2001
+From: sakura0925wsq111-cpu <sakura.0925wsq111@gmail.com>
+Date: Sat, 19 Dec 2026 13:40:23 +0800
+Subject: [PATCH] Use fast spoken replies for short turns and cached city
+ forecasts for weather
+
+---
+ scripts/test-hardware-channel.mjs | 73 ++++++++++++++++++++++++++++++-
+ src/bridge.js                     | 13 +++---
+ src/hardware-channel.js           | 52 +++++++++++++++-------
+ src/hardware-weather.js           | 70 +++++++++++++++++++++++++++++
+ 4 files changed, 186 insertions(+), 22 deletions(-)
+ create mode 100644 src/hardware-weather.js
+
+diff --git a/scripts/test-hardware-channel.mjs b/scripts/test-hardware-channel.mjs
+index 3a5925d..bd3a419 100644
+--- a/scripts/test-hardware-channel.mjs
++++ b/scripts/test-hardware-channel.mjs
+@@ -3,7 +3,7 @@ import fs from 'node:fs';
+ import os from 'node:os';
+ import path from 'node:path';
+ import { test } from 'node:test';
+-import { HardwareChannel, hardwareReplyGuidance, quickAnswer } from '../src/hardware-channel.js';
++import { HardwareChannel, hardwareReplyGuidance, quickAnswer, voiceRoute } from '../src/hardware-channel.js';
+ import { HardwareContextStore, turnId } from '../src/hardware-context-store.js';
+ import { createProfileMemory } from '../src/long-term-memory.js';
+ import { allowedHardwareTool, apply as applyGuard } from '../src/hardware-tool-restrict.mjs';
+@@ -15,7 +15,7 @@ test('hardware speech budget keeps greetings short and preserves explicit detail
+   for (const text of ['你好', '你好呀。', '在嗎？', '晚安']) {
+     assert(hardwareReplyGuidance(text).includes('4到12字'));
+   }
+-  assert(hardwareReplyGuidance('我今天有點累').includes('8到18字'));
++  assert(hardwareReplyGuidance('我今天有點累').includes('4到12字'));
+   for (const text of ['你记得我在QQ里聊过什么吗', '详细解释一下这个方案', '請列出步驟']) {
+     assert(hardwareReplyGuidance(text).includes('不要为了短而省掉'));
+   }
+@@ -256,3 +256,72 @@ test('traditional ASR wake forms and simple weather guidance', () => {
+   assert.match(hardwareReplyGuidance('今天天气怎么样'), /只抓取一个/);
+   assert.doesNotMatch(hardwareReplyGuidance('详细分析天气预警'), /只抓取一个/);
+ });
++
++test('switch effort on the same hardware session without changing the private channel', async () => {
++  const f = fixture();
++  const selected = [];
++  f.channel.ensureModel = async (id, effort) => { selected.push([id, effort]); return 'applied'; };
++  try {
++    for (const [i,transcript] of ['今天累了', '帮我分析这个方案', '查一下最新比分'].entries()) {
++      const req = await f.channel.accept({device_id:'pet-1',session_id:'m'+i,transcript});
++      await until(() => f.channel.snapshot(req.turn_id).playback_confirmed);
++      f.channel.onEvent(selected.at(-1)[0], {type:'turn/end',data:{reason:{kind:'completed'}}});
++    }
++    assert.equal(new Set(selected.map(x=>x[0])).size, 1);
++    assert.deepEqual(selected.map(x=>x[1]), ['off',undefined,'off']);
++    for (const s of ['解释一下导数', '为什么会这样', '记住我最喜欢晴天', '你记得我吗', '详细分析天气预警'])
++      assert.equal(voiceRoute(s),'full');
++  } finally { await f.close(); }
++});
++
++test('ordinary weather only, current local dates, cache expiry and unavailable data', async () => {
++  const { createWeatherLookup, weatherQuery } = await import('../src/hardware-weather.js');
++  let now = Date.parse('2026-12-18T20:02:00+08:00'), calls = 0;
++  const data = {timezone:'Asia/Shanghai',current:{time:'2026-12-18T20:00',weather_code:0,temperature_2m:1},
++    daily:{time:['2026-12-18','2026-12-19'],temperature_2m_min:[-1,1],temperature_2m_max:[3,4],weather_code:[71,2]}};
++  const lookup = createWeatherLookup(async () => { calls++; return {ok:true,json:async()=>data}; }, () => now);
++  for (const s of ['北京今天天气怎么样','青岛台风预警','青岛今天下雪吗，出门安全吗','昨天天气如何'])
++    assert.equal(weatherQuery(s,'青岛'),null);
++  assert.equal(weatherQuery('今天氣溫多少度？'), null);
++  assert.equal(await lookup('今天氣溫多少度？','青岛'), '青岛今天小雪，零下1到3度。');
++  assert.equal(await lookup('青岛明天天气怎么样？'), '青岛明天多云，1到4度。');
++  assert.equal(await lookup('青岛现在几度'), '青岛现在晴，约1度。');
++  assert.equal(calls,1);
++  now += 601000; data.daily.weather_code[0] = 100;
++  assert.equal(await lookup('青岛今天天气'),null);
++  assert.equal(calls,2);
++  now += 86400000;
++  assert.equal(await lookup('青岛现在几度'),null);
++  assert.equal(await lookup('青岛明天天气'),null);
++  assert.equal(await createWeatherLookup(async()=>{throw Error('timeout')})('青岛天气'),null);
++});
++
++test('cancelled weather lookup cannot speak or start a model later', async () => {
++  const f = fixture();
++  let done;
++  f.channel.weatherLookup = () => new Promise(r=>{done=r});
++  try {
++    const req = await f.channel.accept({device_id:'pet-1',session_id:'weather1',transcript:'青岛天气'});
++    await f.channel.cancel(req.turn_id);
++    done('测试回复');
++    await f.channel.live.get(req.turn_id).task;
++    assert.equal(f.hostCalls.length,0);
++    assert.equal(f.prompts.length,0);
++  } finally {await f.close();}
++});
++
++test('concurrent weather warmup and spoken requests use one city-only request', async () => {
++  const {createWeatherLookup} = await import('../src/hardware-weather.js');
++  let requests = 0;
++  const lookup = createWeatherLookup(async (url, options) => {
++    assert.equal(new URL(url).hostname, 'api.open-meteo.com');
++    assert.equal(options.redirect, 'error');
++    requests++;
++    await pause(5);
++    return { ok:true, json:async () => ({timezone:'Asia/Shanghai', daily:{
++      time:['2026-12-18','2026-12-19'],temperature_2m_min:[-1,1],temperature_2m_max:[3,4],weather_code:[71,2]}}) };
++  }, () => Date.parse('2026-12-18T20:00:00+08:00'));
++  assert.deepEqual(await Promise.all([lookup('今天天气','青岛'),lookup('明天青岛天气')]),
++    ['青岛今天小雪，零下1到3度。','青岛明天多云，1到4度。']);
++  assert.equal(requests, 1);
++});
+diff --git a/src/bridge.js b/src/bridge.js
+index 7a61ac4..5beed50 100644
+--- a/src/bridge.js
++++ b/src/bridge.js
+@@ -8382,19 +8382,22 @@ async function main() {
+   // 返回 'applied' | 'not-found' | 'failed'。
+   // 'not-found' 表示 DSH 侧会话已经不存在（DSH 重启、异常退出、归档竞态），
+   // 本地映射已失效，调用方必须退役重建，否则每条消息都会对着一个不存在的会话重试。
+-  async function ensureChatModel(sessionId) {
+-    if (modelAppliedSessions.get(sessionId) === modelSelectionEpoch) return 'applied';
++  async function ensureChatModel(sessionId, hardwareEffort) {
+     const provider = String(cfg.dsh?.provider || 'deepseek-official');
+     const model = String(cfg.dsh?.model || 'deepseek-flash');
+-    const effort = String(cfg.dsh?.reasoningEffort || REASONING_EFFORT_DEFAULT);
++    const normal = String(cfg.dsh?.reasoningEffort || REASONING_EFFORT_DEFAULT);
++    const effort = hardwareEffort === 'off' && model === 'deepseek-flash' ? 'off' : normal;
++    const cacheKey = effort === normal ? modelSelectionEpoch : String(modelSelectionEpoch) + ':voice-off';
++    if (modelAppliedSessions.get(sessionId) === cacheKey) return 'applied';
+     let lastError = null;
+     for (let attempt = 1; attempt <= 2; attempt += 1) {
+       try {
+         const result = unwrap(await api.sessions.selectModel({ sessionId, provider, model, reasoningEffort: effort }), 'session.selectModel');
+-        modelAppliedSessions.set(sessionId, modelSelectionEpoch);
++        modelAppliedSessions.set(sessionId, cacheKey);
+         log(`已设置会话模型 ${sessionId} -> ${result.selected.provider}/${result.selected.model} (${result.selected.reasoningEffort ?? '默认'})`);
+         return 'applied';
+       } catch (error) {
++        if (effort !== normal) return ensureChatModel(sessionId);
+         lastError = error;
+         log(`设置会话模型失败 ${sessionId}（第 ${attempt}/2 次）: ${error?.message ?? error}`);
+         if (attempt < 2) await sleep(1000);
+@@ -8403,7 +8406,7 @@ async function main() {
+     const message = String(lastError?.message ?? lastError ?? '');
+     if (/not[- ]?found/i.test(message)) {
+       // 终态失败：记下 epoch，避免退役前（或退役失败时）被反复重试刷屏。
+-      modelAppliedSessions.set(sessionId, modelSelectionEpoch);
++      modelAppliedSessions.set(sessionId, cacheKey);
+       return 'not-found';
+     }
+     return 'failed';
+diff --git a/src/hardware-channel.js b/src/hardware-channel.js
+index dde91ee..478e5d4 100644
+--- a/src/hardware-channel.js
++++ b/src/hardware-channel.js
+@@ -1,5 +1,6 @@
+ // A real qq-bridge channel: bridge-owned identity, persona, context and routing.
+ import fs from 'node:fs';
++import { createWeatherLookup } from './hardware-weather.js';
+ import http from 'node:http';
+ import path from 'node:path';
+ import { randomBytes, timingSafeEqual } from 'node:crypto';
+@@ -38,17 +39,27 @@ export function quickAnswer(transcript, now = new Date()) {
+   return null;
+ }
+ 
+-export function hardwareReplyGuidance(transcript) {
++// Only short spoken turns use the faster setting. Preserve the configured
++// model effort for tasks that need reasoning, private memory or verification.
++export function voiceRoute(transcript) {
+   const text = String(transcript).trim();
+-  const greeting = /^(你好[呀啊]?|您好|嗨|哈[喽囉啰]|在[吗嗎]|早上好|晚上好|早安|晚安|谢谢|謝謝)[！!。？?，,\s]*$/u.test(text);
+-  const detail = /详细|詳細|解释|解釋|为什么|為什麼|步骤|步驟|回忆|回憶|列出|记得|記得|方案|分析|怎么|怎麼/.test(text);
+-  const weather = /天气|天氣|气温|氣溫|下雨|下雪/u.test(text) && !/详细|詳細|分析|比较|比較|预警|預警|台风|颱風|安全|核实|核實/u.test(text)
+-    ? '日常天气快问：优先查当地气象部门。一次搜索，必要时只抓取一个权威页面，地点和日期匹配且信息足够就立即回答。无法确认就直说，不猜测。优先一句说天气和气温，省略无关数据。'
+-    : '';
+-  const length = greeting ? '本轮是简单问候，只用一句自然回应，通常4到12字，不扩写安慰或重复旧话题。'
+-    : detail ? '本轮涉及解释、回忆或具体问题，保留必要信息，最多120字；不要为了短而省掉用户明确要求的内容。'
+-    : '普通当面闲聊优先一句、通常8到18字，先说最有用的一句，直接回应当前讲话；无需重复复述用户原话或堆叠安慰。若问题需要更多信息，可展开到120字。';
+-  return '先理解用户，再调用一次 hardware_reply 回答；保留原有人格与口吻，可选择表情。' + length + weather
++  if (text.length > 40 || /详细|詳細|解释|解釋|为什么|為什麼|步骤|步驟|回忆|回憶|列出|记[得住忆]|記[得住憶]|忘[记記掉]|方案|分析|比较|比較|区别|區別|计算|計算|证明|證明|数学|數學|高数|高數|推理|代码|程式|教程|教我|翻译|翻譯|故事|写一|寫一|计划|計劃|核实|核實|查证|查證|来源|來源|预警|預警|台风|颱風|安全|风险|風險|药|藥|病|疼|自杀|自殺|投资|投資|法律|合同|急救|[+*=÷×]/u.test(text)) return 'full';
++  if (/天气|天氣|气温|氣溫|下雨|下雪/u.test(text)) return 'weather';
++  if (/联网|聯網|搜一下|查一下|查一查|最新|新闻|新聞|比分|搜一搜/u.test(text)) return 'lookup';
++  return /怎么做|怎麼做|如何|多少|几种|幾種|原因|分[别別]|哪个更|哪個更/u.test(text) ? 'full' : 'chat';
++}
++
++export function hardwareReplyGuidance(transcript) {
++  const route = voiceRoute(transcript);
++  const online = route === 'weather' || route === 'lookup';
++  const today = online ? new Date().toLocaleDateString('zh-CN') : '';
++  const guidance = route === 'full'
++    ? '保留必要信息，最多120字；不要为了短而省掉用户明确要求的内容。'
++    : online
++      ? '今天是' + today + '。时效信息必须查证。一次搜索带齐地点、日期和关键词，优先权威来源，结果能回答就立即说结论，必要时只抓取一个权威页面。不能确认就直说，不猜测。'
++        + (route === 'weather' ? '天气只说所问地点的天气和温度，尽量15字内，不加穿衣建议。' : '先说最重要的一句，通常20字内。')
++      : '面对面闲聊只说一句自然口语，通常4到12字。直接接对方的话，给具体回应。建议说成简短陈述句，如「来碗牛肉面吧。」想追问时才用问号。别复述、堆客套、连问几个问题或加旁白。确有必要可展开，不能漏答。';
++  return '只调用一次 hardware_reply 回答，保持原有人格与口吻。' + guidance
+     + '不要调用QQ工具、等待QQ消息或输出执行汇报。';
+ }
+ 
+@@ -57,6 +68,7 @@ export class HardwareChannel {
+     memory, log = () => {}, hostRequest, store }) {
+     this.root = root;
+     this.cfg = config;
++    this.weatherLookup = createWeatherLookup();
+     this.userId = String(config.userQQ);
+     this.deviceId = config.deviceId;
+     if (!/^\d{5,15}$/.test(this.userId) || !this.deviceId || config.preset !== 'qq-hardware') {
+@@ -101,6 +113,10 @@ export class HardwareChannel {
+       this.server.once('error', reject);
+       this.server.listen(this.cfg.port, '127.0.0.1', resolve);
+     });
++    if (this.cfg.fastConversation !== false && this.cfg.weatherCity === '青岛') {
++      void this.weatherLookup('今天天气', this.cfg.weatherCity, true).then(text =>
++        this.log('weather prefetch', { ready: Boolean(text) }));
++    }
+     this.log('hardware channel ready', { deviceId: this.deviceId, userQQ: this.userId, port: this.cfg.port });
+   }
+   syncPrivateContext() {
+@@ -164,14 +180,14 @@ export class HardwareChannel {
+         || this.activeByDevice.get(this.deviceId) !== id) throw fail('STALE_OR_INVALID_HARDWARE_CAPABILITY', 403);
+     return { row, live };
+   }
+-  async ensureSession(persona) {
++  async ensureSession(persona, effort) {
+     const operation = async () => {
+       const binding = this.userId + ':' + this.deviceId;
+       const hash = digest(persona.name + '\0' + persona.text);
+       const saved = this.store.session(binding);
+       if (saved && saved.persona_hash === hash && this.idleSessions.has(saved.session_id)) {
+         try {
+-          const ready = await this.ensureModel(saved.session_id);
++          const ready = await this.ensureModel(saved.session_id, effort);
+           if (ready !== 'not-found' && ready !== 'failed') {
+             this.sessionOwners.add(saved.session_id);
+             this.api.events.follow(saved.session_id);
+@@ -187,7 +203,7 @@ export class HardwareChannel {
+         agentPreset: this.cfg.preset ?? 'qq-hardware' }), 'hardware session.create');
+       this.sessionOwners.add(result.sessionId);
+       this.api.events.follow(result.sessionId);
+-      if (await this.ensureModel(result.sessionId) === 'failed') throw fail('HARDWARE_MODEL_UNAVAILABLE');
++      if (await this.ensureModel(result.sessionId, effort) === 'failed') throw fail('HARDWARE_MODEL_UNAVAILABLE');
+       this.store.saveSession(binding, result.sessionId, hash);
+       return result.sessionId;
+     };
+@@ -216,7 +232,11 @@ export class HardwareChannel {
+       context_event_ids: history.map(m => m.event_id), memory_scope: 'QQ:' + this.userId,
+       input_channel: 'hardware', output_channel: 'hardware' };
+     this.store.update(id, { context_meta: JSON.stringify(meta), state: 'model' });
+-    const quick = this.cfg.quickReplies === false ? null : quickAnswer(row.transcript);
++    let quick = this.cfg.quickReplies === false ? null : quickAnswer(row.transcript);
++    if (!quick && this.cfg.fastConversation !== false && this.cfg.weatherCity !== false) {
++      quick = await this.weatherLookup(row.transcript, this.cfg.weatherCity);
++      if (live.cancelled || this.activeByDevice.get(this.deviceId) !== id) return;
++    }
+     if (quick) {
+       await this.reply({ turn_id: id, turn_token: live.token, text: quick });
+     } else {
+@@ -225,7 +245,9 @@ export class HardwareChannel {
+     await this.waitForPlayback(id, live);
+   }
+   async askModel(id, row, live, persona, history, scopedHints, memory) {
+-    const sessionId = await this.ensureSession(persona);
++    const route = voiceRoute(row.transcript);
++    const effort = route === 'full' || this.cfg.fastConversation === false ? undefined : 'off';
++    const sessionId = await this.ensureSession(persona, effort);
+     if (live.cancelled || this.activeByDevice.get(this.deviceId) !== id) { this.retireSession(sessionId); return; }
+     live.sessionId = sessionId;
+     live.submitted = true;
+diff --git a/src/hardware-weather.js b/src/hardware-weather.js
+new file mode 100644
+index 0000000..aba5549
+--- /dev/null
++++ b/src/hardware-weather.js
+@@ -0,0 +1,70 @@
++// Query only city-level coordinates. No transcript, user ID or private context leaves the bridge.
++// Weather data by Open-Meteo (https://open-meteo.com/), CC BY 4.0.
++const endpoint = 'https://api.open-meteo.com/v1/forecast?latitude=36.07&longitude=120.38&current=temperature_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=Asia%2FShanghai&forecast_days=2';
++const codes = new Map([
++  [[0,1], '晴'], [[2], '多云'], [[3], '阴'], [[45,48], '有雾'],
++  [[51,53,55], '毛毛雨'], [[56,57,66,67], '冻雨'], [[61], '小雨'], [[63], '中雨'],
++  [[65], '大雨'], [[71], '小雪'], [[73], '中雪'], [[75], '大雪'], [[77], '雪粒'],
++  [[80,81,82], '阵雨'], [[85,86], '阵雪'], [[95,96,99], '雷雨'],
++].flatMap(([ids, label]) => ids.map(id => [id, label])));
++const isoDay = ms => new Date(ms + 8 * 3600000).toISOString().slice(0, 10);
++const degrees = t => Math.round(t) < 0 ? '零下' + Math.abs(Math.round(t)) : String(Math.round(t));
++const valid = t => Number.isFinite(t) && Math.abs(t) <= 65;
++
++export function weatherQuery(text, defaultCity) {
++  const s = text.replace(/\s/g, '').replace(/[，。？！,.?!]+$/u, '').replace(/^大肥[魚鱼][，,]?/, '')
++    .replaceAll('島','岛').replaceAll('氣','气').replaceAll('幾','几').replaceAll('現','现')
++    .replaceAll('麼','么').replaceAll('樣','样').replaceAll('溫','温');
++  const m = /^(青岛市?)?(今天|明天|现在|当前)?(青岛市?)?(?:的)?(天气|气温|多少度|几度)(?:怎么样|如何|是多少|多少度|几度)?[啊呢呀]?$/.exec(s);
++  if (!m || (!m[1] && !m[3] && defaultCity !== '青岛')) return null;
++  if (!m[1] && !m[2] && !m[3] && /^(?:多少度|几度)/.test(s)) return null;
++  return m[2] || '现在';
++}
++
++export function describeWeather(data, when, now) {
++  if (data?.timezone !== 'Asia/Shanghai') return null;
++  if (when === '现在' || when === '当前') {
++    const c = data.current;
++    const age = now - Date.parse(c?.time + '+08:00');
++    if (!(age >= 0 && age < 3600000) || !valid(c?.temperature_2m) || !codes.has(c?.weather_code)) return null;
++    return '青岛现在' + codes.get(c.weather_code) + '，约' + degrees(c.temperature_2m) + '度。';
++  }
++  const d = data.daily;
++  const i = when === '今天' ? 0 : 1;
++  if (d?.time?.[i] !== isoDay(now + i * 86400000)) return null;
++  const low = d.temperature_2m_min?.[i], high = d.temperature_2m_max?.[i], sky = codes.get(d.weather_code?.[i]);
++  if (!valid(low) || !valid(high) || low > high || !sky) return null;
++  return '青岛' + when + sky + '，' + degrees(low) + '到' + degrees(high) + '度。';
++}
++
++export function createWeatherLookup(request = fetch, clock = Date.now) {
++  let cached, pending;
++  async function refresh(timeout) {
++    const r = await request(endpoint, {signal: AbortSignal.timeout(timeout), redirect: 'error'});
++    return r.ok ? r.json() : null;
++  }
++  return async (text, city, warmup = false) => {
++    const when = weatherQuery(text, city);
++    if (!when) return null;
++    const now = clock();
++    if (cached && now >= cached.at && now - cached.at < 600000) {
++      const hit = describeWeather(cached.data, when, now);
++      if (hit) return hit;
++    }
++    try {
++      // Give background startup time to establish TLS. Spoken requests never
++      // wait the full background deadline, even when sharing the same fetch.
++      pending ??= refresh(warmup ? 8000 : 2200).finally(() => { pending = null; });
++      let timer;
++      let data;
++      try {
++        data = warmup ? await pending : await Promise.race([pending, new Promise(resolve => {
++          timer = setTimeout(() => resolve(null), 2200);
++        })]);
++      } finally { clearTimeout(timer); }
++      const result = describeWeather(data, when, clock());
++      if (result) cached = {data, at: now};
++      return result;
++    } catch { return null; }
++  };
++}
+-- 
+2.54.0.windows.1
+
